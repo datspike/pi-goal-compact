@@ -550,7 +550,8 @@ export function createRuntimeHarness(options: {
     widgets,
     emit,
     entries,
-    renderEntry(type: string, data: unknown, expanded = false): string[] | null {
+    // Pi 1.6.0 types render() as readonly: the harness passes the result through without owning it.
+    renderEntry(type: string, data: unknown, expanded = false): readonly string[] | null {
       const renderer = entryRenderers.get(type);
       if (!renderer) return null;
       const component = renderer({ type: "custom", customType: type, data } as Parameters<typeof renderer>[0], { expanded } as Parameters<typeof renderer>[1], {} as Parameters<typeof renderer>[2]);

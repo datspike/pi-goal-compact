@@ -36,7 +36,8 @@ export function createRateBorder() {
 				const render = editor.render.bind(editor);
 				redraw = () => tui.requestRender();
 				editor.render = (width: number) => {
-					const lines = render(width);
+					// Pi may return a cached array (1.6.0 caches Container output); the label is written to a copy.
+					const lines = [...render(width)];
 					const first = lines[0];
 					if (!rate || first === undefined) return lines;
 					const label = ` ${rate} `;

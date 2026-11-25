@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { estimateTokens, VERSION, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext, type InputEvent } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type AgentBeforeSettleEvent, type BoundaryResult, type ExtensionAPI, type ExtensionContext, type InputEvent } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { isProviderLimitError, isRetryableTransientError } from "../goal/recovery.js";
 import type { ProviderRetryConfig } from "../goal/provider-retry-config.js";
@@ -62,6 +62,8 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
   let lastAssistantEntryId: string | undefined;
   let loggedCancellation = false;
   const runningTools = new Set<string>();
+  // Вызовы, по которым Pi прислал старт в текущем запросе: только они могли выполниться.
+  const startedCalls = new Set<string>();
   let drainingSessionId: string | undefined;
   let childRecovery: ChildProviderRecovery | undefined;
   let manualOffer: ManualOffer | undefined;
@@ -263,7 +265,9 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
     return { ok, manualChoice: attempt.manualChoice };
   }
   pi.on("tool_execution_start", (event, ctx) => {
-    if (enabled() && supportedHost(ctx)) runningTools.add(event.toolCallId);
+    if (!enabled() || !supportedHost(ctx)) return;
+    runningTools.add(event.toolCallId);
+    startedCalls.add(event.toolCallId);
   });
   pi.on("tool_execution_end", event => { runningTools.delete(event.toolCallId); });
   pi.on("after_provider_response", (event, ctx) => {
@@ -300,9 +304,8 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
     const model = modelRef(ctx.model);
     if (!canRecover(ctx) || manual || `${message.provider}/${message.model}` !== model) return;
     const errorClass = classify(message.errorMessage, response?.status);
-    // В этих версиях Pi ответ с error завершает ход до передачи вызовов инструментам.
-    const stoppedBeforeTools = (VERSION === "1.5.0" || VERSION === "1.5.2") && event.outcome === "error";
-    const unsafeCalls = !stoppedBeforeTools && message.content.some(part => part.type === "toolCall");
+    // Неизвестен только исход вызова, который Pi действительно начал: вызов из оборванного ответа без старт-события не выполнялся.
+    const unsafeCalls = message.content.some(part => part.type === "toolCall" && startedCalls.has(part.id));
     if (errorClass !== "not-admitted" && (unsafeToolResult || event.toolResults.length || runningTools.size || unsafeCalls)) {
       stop(ctx, "unsafe-tool-result");
       ctx.abort();
@@ -453,6 +456,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
   }
 
   pi.on("before_provider_request", (_event, ctx) => {
+    startedCalls.clear();
     if (runId && enabled() && supportedHost(ctx) && !session.runIsForeign()) request = { id: `${runId}:${++requestCount}` };
     const admitted = requestAdmitted;
     if (!admitted) return;

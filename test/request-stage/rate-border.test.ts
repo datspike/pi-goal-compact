@@ -133,4 +133,29 @@ describe("rate border", () => {
 		border.uninstall();
 		expect(getFactory()).toBe(other);
 	});
+	test("writes the rate to a copy when the inner render returns a cached array", () => {
+		// Pi 1.6.0 returns the same cached array while children are unchanged; the border owns only its copy.
+		const stockRender = CustomEditor.prototype.render;
+		let cache: string[] | undefined;
+		CustomEditor.prototype.render = function (this: CustomEditor, width: number) {
+			cache ??= stockRender.call(this, width);
+			return cache;
+		};
+		const host = editorHost();
+		const border = createRateBorder();
+		try {
+			border.install(host.ui);
+			const editor = openEditor(host.factory());
+			border.setRate("ср. 65 / 48 ток/с");
+			const first = editor.render(80);
+			const second = editor.render(80);
+			expect(first).not.toBe(second);
+			expect(second[0]).toContain("ср. 65 / 48 ток/с");
+			expect(second.filter((line) => line.includes("ср. 65 / 48 ток/с"))).toHaveLength(1);
+			expect(cache?.some((line) => line.includes("ср. 65 / 48 ток/с"))).toBe(false);
+		} finally {
+			CustomEditor.prototype.render = stockRender;
+		}
+		border.uninstall();
+	});
 });
