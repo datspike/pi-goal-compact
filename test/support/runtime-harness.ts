@@ -518,13 +518,14 @@ export function createRuntimeHarness(options: {
       : withAgreementDefaults(name, params);
     // Правку цели принимает только ход после реплики владельца (Д8). Прежние тесты правки
     // проверяют её механику, поэтому обвязка подаёт эту реплику перед вызовом.
-    // Прежние тесты закрытия проверяют его механику; первую попытку, которая возвращает
-    // договорённость (Д3), обвязка проходит за них. Новые тесты просят `agreementCheck: "raw"`.
+    // Тесты, которым важен сам протокол закрытия, вызывают незамаскированный инструмент.
     if (name === "update_goal" && options.agreementCheck !== "raw") {
-      try { return await tool(input, signal); }
+      const finish = "verification" in input ? input : { ...input, verification: "Наблюдение из тестового сценария подтверждает результат." };
+      try { return await tool(finish, signal); }
       catch (error) {
         if (!(error instanceof Error) || !error.message.includes("\"agreement_check\"")) throw error;
       }
+      return tool(finish, signal);
     }
     if (name === "amend_goal" && typeof params.amendment === "string" && options.ownerReply !== false) await emit("input", { type: "input", text: "Согласен с изменением цели.", source: "interactive" });
     return tool(input, signal);

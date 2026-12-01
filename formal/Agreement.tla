@@ -15,16 +15,14 @@
 (*                                                                         *)
 (* Закрытие идёт в два шага: первая попытка возвращает договорённость,     *)
 (* вторая закрывает, если с тех пор не менялись ни договорённость, ни план *)
-(* и есть отчёт verifying по тем же версиям. Текст проверки можно передать *)
-(* в саму попытку закрытия (решение 0016): он становится отчётом verifying *)
-(* для текущих версий в том же шаге, но первую попытку не отменяет.        *)
+(* и второй вызов передал текст проверки. Прежний отчёт его не заменяет. *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Bug, MaxRev
 
 Bugs == {"none", "noStrip", "liveHead", "noTailCopy", "noCloseNote",
-         "ignoreRevisions", "noVerifying", "noOwnerCheck", "verifyOnly"}
+         "ignoreRevisions", "oldVerifying", "noOwnerCheck", "verifyOnly"}
 
 MaxGen == 2
 ASSUME Bug \in Bugs
@@ -159,38 +157,33 @@ ReportVerifying ==
 
 \* Попытка закрыть. Ядро сравнивает версии; поломки упрощают сравнение.
 ReturnedOk == IF Bug = "ignoreRevisions" THEN returned # NoRev ELSE returned = Cur
-VerifyingOk == IF Bug = "noVerifying" THEN TRUE ELSE verifying = Cur
 
 CompleteAttempt ==
     /\ running
     /\ goal = "open"
-    /\ IF ReturnedOk /\ VerifyingOk
+    /\ IF Bug = "oldVerifying" /\ ReturnedOk /\ verifying = Cur
        THEN /\ goal' = "complete"
-            \* Ответ update_goal говорит, что договорённость в начале окна больше не действует.
-            /\ closedNote' = (Bug # "noCloseNote")
-            /\ IF returned = Cur /\ verifying = Cur
-               THEN UNCHANGED bad ELSE Flag("P8_StaleClose")
+            /\ closedNote' = TRUE
+            /\ Flag("P8_StaleClose")
             /\ UNCHANGED returned
-       ELSE /\ returned' = Cur          \* вернуть договорённость модели
+       ELSE /\ returned' = Cur
             /\ UNCHANGED <<goal, bad, closedNote>>
-    /\ UNCHANGED <<agRev, planRev, verifying, running, ownerTurn, gen, tailRev>>
-    /\ UNCHANGED win
+    /\ UNCHANGED <<agRev, planRev, verifying, running, ownerTurn, gen, tailRev, win>>
 
-\* Попытка закрыть с текстом проверки: отчёт verifying для текущих версий и
-\* попытка закрытия одним шагом. Поломка verifyOnly закрывает по одному тексту.
+\* Текст закрывает только после показа текущей договорённости.
 CompleteVerified ==
     /\ running
     /\ goal = "open"
-    /\ verifying' = Cur
     /\ IF ReturnedOk \/ Bug = "verifyOnly"
        THEN /\ goal' = "complete"
+            /\ verifying' = Cur
             /\ closedNote' = (Bug # "noCloseNote")
             /\ IF returned = Cur THEN UNCHANGED bad ELSE Flag("P8_StaleClose")
             /\ UNCHANGED returned
        ELSE /\ returned' = Cur
+            /\ verifying' = IF Bug = "oldVerifying" THEN Cur ELSE verifying
             /\ UNCHANGED <<goal, bad, closedNote>>
-    /\ UNCHANGED <<agRev, planRev, running, ownerTurn, gen, tailRev>>
-    /\ UNCHANGED win
+    /\ UNCHANGED <<agRev, planRev, running, ownerTurn, gen, tailRev, win>>
 
 \* Сжатие: модель пишет сводку и может пересказать в ней цель. Начало окна
 \* фиксируется по цели на этот момент; конец окна начинается заново.
@@ -250,8 +243,8 @@ P14_StableHead == bad # "P14_StableHead"
 \* П15. Договорённость закрытой цели в начале окна идёт с пометкой о закрытии.
 P15_ClosedNoted == bad # "P15_ClosedNoted"
 
-\* П8. Цель закрывается только после возврата договорённости и отчёта
-\* verifying для текущих версий договорённости и плана.
+\* П8. Цель закрывается только вызовом с текстом проверки после возврата
+\* договорённости по текущим версиям договорённости и плана.
 P8_NoStaleClose == bad # "P8_StaleClose"
 
 \* П9. Договорённость и «Решаю сам» меняются только в прогоне владельца.

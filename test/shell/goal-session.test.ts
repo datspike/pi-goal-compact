@@ -43,13 +43,13 @@ test("цель проходит путь от создания до закрыт
       action: "publish", status: "working", eventKind: "goal_started", phase: "Начинаю перенос",
       summary: "Цель поставлена, начинаю перенос модуля.", changed: "Цель создана.", nextStep: "Перенести модуль.",
     }, "report-1");
-    // После первого отчёта цель управляемая: закрыть её можно только после свежего verifying.
-    await assert.rejects(call(fake, "update_goal", { status: "complete" }), /verifying/);
+    // Сначала показывается договорённость, затем инструмент принимает ответ на неё.
+    await assert.rejects(call(fake, "update_goal", { status: "complete" }), /передай verification/);
     await call(fake, "report_goal_progress", {
       action: "publish", status: "verifying", eventKind: "verification", phase: "Проверяю перенос",
       summary: "Модуль цели перенесён, проверка проходит.", verification: "Тесты модуля цели проходят.", nextStep: "Закрыть цель.",
     }, "report-2");
-    const completed = await call(fake, "update_goal", { status: "complete" });
+    const completed = await call(fake, "update_goal", { status: "complete", verification: "Перенесённый модуль проходит адресные проверки." });
     assert.match(text(completed), /complete/);
   } finally {
     done();

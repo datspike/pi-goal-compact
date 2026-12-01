@@ -34,7 +34,8 @@ for (const { operation, reportStatus } of scenarios) for (const timing of ["befo
     let armed = false;
     let failed = false;
     const h = createRuntimeHarness({ cwd, persistEntry(customType, data) {
-      const fail = armed && customType === GOAL_PROJECTION_ENTRY_TYPE;
+      const fail = armed && customType === GOAL_PROJECTION_ENTRY_TYPE &&
+        (operation !== "update_goal" || (data as { kind?: string }).kind === "goal_completed");
       if (fail) {
         armed = false;
         failed = true;

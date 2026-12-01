@@ -120,7 +120,8 @@ test("первая попытка закрытия возвращает дого
     return true;
   });
   assert.equal((await read(harness)).goal!.status, "active");
-  const done = await complete(harness) as { content: Array<{ text: string }>; details: { unconfirmedSelfDecided?: unknown[] } };
+  await assert.rejects(complete(harness), /передай verification/);
+  const done = await harness.runTool("update_goal", { status: "complete", verification: verifying.verification }, undefined, { agreementCheck: "raw" }) as { content: Array<{ text: string }>; details: { unconfirmedSelfDecided?: unknown[] } };
   assert.equal((await read(harness)).goal!.status, "complete");
   // Владелец видит, что агент решил сам без его слова (Т6.4).
   assert.match(done.content[0]!.text, /Не подтверждено владельцем:\n1\. \[допущение\] Квартал — календарный\./);
@@ -135,48 +136,42 @@ test("правка плана или нового пункта после пер
   await harness.runTool("record_goal_note", { kind: "decision", title: "Округление", decision: "Округляю суммы до рубля.", rationale: "Так в выгрузке.", self_decided: "assumption" });
   // Новый пункт делает прежнюю проверку устаревшей (П8): договорённость возвращается снова, а без новой проверки цель не закрывается.
   await assert.rejects(complete(harness), /agreement_check/);
-  await assert.rejects(complete(harness), /свежий отчёт со статусом verifying/);
+  await assert.rejects(complete(harness), /передай verification/);
   await harness.runTool("report_goal_progress", { ...verifying, verification: "Округление сверено с выгрузкой." });
   const plan = { outcome: "Отчёт о продажах.", doneWhen: "Отчёт сходится.", summary: "Отчёт собран.", activeDecisionIds: [], items: [{ id: "report", title: "Собрать отчёт", status: "done", source: "user", result: "Отчёт сходится с исходными данными" }] };
   await harness.runTool("update_goal_work", { goal_id: goalId, expected_revision: 0, state: plan });
-  // Новый план — новая пара: проверка из первой попытки засчитывается ей, вторая попытка закрывает.
-  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: "План сверен, итоги совпали с выгрузкой." }, undefined, { agreementCheck: "raw" }), /agreement_check/);
-  await complete(harness);
+  await assert.rejects(complete(harness), /agreement_check/);
+  await harness.runTool("update_goal", { status: "complete", verification: "План сверен, итоги совпали с выгрузкой." }, undefined, { agreementCheck: "raw" });
   assert.equal((await read(harness)).goal!.status, "complete");
 });
 
 test("длинный текст проверки не отклоняется: запись обрезает его сама", async () => {
   const harness = await setup();
+  await assert.rejects(complete(harness), /agreement_check/);
   const before = harness.entries.length;
-  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: "Итоги совпали с выгрузкой. ".repeat(100) }, undefined, { agreementCheck: "raw" }), /agreement_check/);
+  await harness.runTool("update_goal", { status: "complete", verification: "Итоги совпали с выгрузкой. ".repeat(100) }, undefined, { agreementCheck: "raw" });
   const stored = harness.entries.slice(before).flatMap((entry) => entry.type === "custom" ? [entry.data as { kind?: string; report?: { verification: string } }] : [])
     .find((data) => data.kind === "progress_reported")?.report?.verification ?? "";
   assert.equal([...stored].length, 2000);
   assert.ok(stored.endsWith("…"));
-  await complete(harness);
   assert.equal((await read(harness)).goal!.status, "complete");
 });
 
-test("закрытие укладывается в два вызова: текст проверки в первой попытке, закрытие во второй", async () => {
+test("текст в первой попытке не записывается, пустой повтор не закрывает цель даже после переоткрытия", async () => {
   const harness = await setup();
   const before = harness.entries.length;
-  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: "Итоги отчёта совпали с выгрузкой за квартал." }, undefined, { agreementCheck: "raw" }), (error: unknown) => {
-    const payload = JSON.parse((error as Error).message) as { stage: string; message: string };
-    assert.equal(payload.stage, "agreement_check");
-    assert.match(payload.message, /Проверка для этой редакции и плана записана/);
-    return true;
-  });
-  const reports = harness.entries.slice(before).flatMap((entry) => entry.type === "custom" ? [entry.data as { kind?: string; report?: { status: string; verification: string } }] : [])
-    .filter((data) => data.kind === "progress_reported");
-  assert.deepEqual([reports[0]?.report?.status, reports[0]?.report?.verification], ["verifying", "Итоги отчёта совпали с выгрузкой за квартал."]);
-  await complete(harness);
-  assert.equal((await read(harness)).goal!.status, "complete");
+  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: verifying.verification }, undefined, { agreementCheck: "raw" }), /Текст первого вызова не засчитан/);
+  await harness.reloadSession("reload");
+  await assert.rejects(complete(harness), /передай verification/);
+  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: "  " }, undefined, { agreementCheck: "raw" }), /передай verification/);
+  assert.ok(!harness.entries.slice(before).some((entry) => entry.type === "custom" && (entry.data as { kind?: string }).kind === "progress_reported"));
+  assert.equal((await read(harness)).goal!.status, "active");
 });
 
 test("без текста проверки первая попытка просит его, вторая с текстом закрывает", async () => {
   const harness = await setup();
   await harness.runTool("report_goal_progress", { ...verifying, status: "working", verification: undefined, summary: "Отчёт собирается.", changed: "Собраны продажи за квартал." });
-  await assert.rejects(complete(harness), /передай verification/);
+  await assert.rejects(complete(harness), /с verification по каждому пункту/);
   assert.equal((await read(harness)).goal!.status, "active");
   await harness.runTool("update_goal", { status: "complete", verification: "Итоги отчёта совпали с выгрузкой." }, undefined, { agreementCheck: "raw" });
   assert.equal((await read(harness)).goal!.status, "complete");
@@ -293,7 +288,7 @@ test("после смены пунктов «Решаю сам» прежний 
   const itemId = (await read(harness)).goal!.selfDecided![0]!.id;
   await ownerSays(harness, "owner-no", "Нет, квартал финансовый.");
   await harness.runTool("record_goal_note", { kind: "decision", action: "update", note_id: itemId, confirmation: "rejected" });
-  await assert.rejects(harness.runTool("update_goal", { status: "complete" }), /свежий отчёт со статусом verifying/);
+  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   assert.equal((await read(harness)).goal!.status, "active");
   await harness.runTool("report_goal_progress", { ...verifying, summary: "Отчёт пересобран по финансовому кварталу." });
   await harness.runTool("update_goal", { status: "complete" });

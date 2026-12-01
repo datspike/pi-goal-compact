@@ -124,8 +124,8 @@ test("настоящий SDK Pi сохраняет ревизию создани
     assert.equal(declaredUpdateTool.description, updateGoal.description);
     assert.match(updateGoal.description, /согласованный результат и обязательные доказательства/);
     assert.match(updateGoal.description, /ни затраченные усилия, ни пометка риска не заменяют обязательное доказательство/);
-    assert.match(updateGoal.description, /Передай verification — это отчёт verifying/);
-    assert.match(updateGoal.description, /Первая попытка .* возвращает договорённость/);
+    assert.match(updateGoal.description, /первая попытка возвращает договорённость/);
+    assert.match(updateGoal.description, /требует verification в самом вызове/);
     const goalId = goalIdFromToolResult(result);
     const sessionFile = sessionManager.getSessionFile();
     assert.ok(sessionFile);

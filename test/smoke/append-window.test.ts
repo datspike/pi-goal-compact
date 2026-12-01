@@ -9,7 +9,7 @@ const script: ProbeScript = {
     3: ["report_goal_progress", { action: "publish", status: "working", phase: "Работа", summary: "Факт сохранён.", changed: "Сохранён факт.", nextStep: "Продолжить." }],
     5: ["report_goal_progress", { action: "publish", status: "verifying", phase: "Проверка", summary: "Итог проверен.", verification: "Переход сжатия проверен.", nextStep: "Закрыть цель." }],
     6: ["update_goal", { status: "complete" }],
-    7: ["update_goal", { status: "complete" }],
+    7: ["update_goal", { status: "complete", verification: "Сводка сохранена и продолжение завершилось." }],
   },
   heavySteps: [4], lastStep: 8,
 };

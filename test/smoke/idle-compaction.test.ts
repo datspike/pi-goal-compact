@@ -12,7 +12,7 @@ const script: ProbeScript = {
     3: ["report_goal_progress", { action: "publish", status: "verifying", phase: "Проверка", summary: "Проверяю итог.", verification: "Продолжение после сжатия выполнено.", nextStep: "Завершить цель." }],
     // Первая попытка закрытия возвращает договорённость на сверку, вторая закрывает цель.
     4: ["update_goal", { status: "complete" }],
-    5: ["update_goal", { status: "complete" }],
+    5: ["update_goal", { status: "complete", verification: "Продолжение после сжатия произошло один раз." }],
   },
   heavySteps: [2],
   lastStep: 6,

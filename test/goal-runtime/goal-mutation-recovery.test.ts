@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdirSync, renameSync } from "node:fs";
 import test from "node:test";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,8 +22,8 @@ async function full(h: ReturnType<typeof createRuntimeHarness>) {
   assert.ok(state.projection);
   return { ...state, goal: state.goal, projection: state.projection };
 }
-async function fixture() {
-  const h = createRuntimeHarness();
+async function fixture(persistEntry?: (customType: string, data: unknown) => void) {
+  const h = createRuntimeHarness(persistEntry ? { persistEntry } : {});
   await h.runTool("create_goal", { objective: "Проверить безопасное восстановление частичной записи." });
   await h.runTool("report_goal_progress", { action: "publish", eventKind: "goal_started", status: "working", phase: "Проверяю восстановление", summary: "Исходное состояние сохранено. Проверяю сбой записи.", changed: "Подготовлен изолированный сценарий.", nextStep: "Проверить управляемый сбой." });
   return h;
@@ -55,14 +56,22 @@ test("an applied work-state write repairs its document without another semantic 
 });
 
 test("canonical completion survives a document failure and repairs without completing twice", async () => {
-  const h = await fixture();
+  let path: string | undefined;
+  const h = await fixture((customType, data) => {
+    if (!path || customType !== CUSTOM_ENTRY_TYPE || reconstructGoal([{ type: "custom", customType, data }]).goal?.status !== "complete") return;
+    renameSync(path, path + ".saved"); mkdirSync(path);
+  });
   await h.runTool("report_goal_progress", { action: "publish", status: "verifying", phase: "Сверяю результат", summary: "Договорённость и проверки сверены. Проверяю запись завершения.", verification: "Проверен изолированный путь завершения.", nextStep: "Завершить тестовую цель." });
   await passAgreementCheck(h);
-  const restore = await breakDocument(h);
+  const document = fileURLToPath((await full(h)).artifactRefs.find(r => r.artifact === "GOAL")!.path);
+  path = document;
   let failure: CompletionReceipt | undefined;
   try { await h.runTool("update_goal", { status: "complete" }); }
   catch (error) { failure = JSON.parse((error as Error).message) as CompletionReceipt; }
-  finally { await restore(); }
+  finally {
+    path = undefined;
+    await rm(document, { recursive: true }); await rename(document + ".saved", document);
+  }
   assert.ok(failure);
   assert.equal(failure.applied, true);
   assert.equal(failure.stage, "projection");

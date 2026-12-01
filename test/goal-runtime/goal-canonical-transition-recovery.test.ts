@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdirSync, renameSync } from "node:fs";
 import test from "node:test";
 import { mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -39,9 +40,17 @@ for (const operation of ["create_goal", "amend_goal", "resume_goal", "update_goa
       const sessionFile = manager.getSessionFile();
       assert.ok(sessionFile);
       let loseAcknowledgement = false;
+      let blockCompletionWrite = false;
       const h = createRuntimeHarness({ cwd, persistEntry(customType, data) {
+        const targeted = customType === CUSTOM_ENTRY_TYPE && (operation !== "update_goal" ||
+          reconstructGoal([{ type: "custom", customType, data }]).goal?.status === "complete");
+        if (blockCompletionWrite && targeted) {
+          blockCompletionWrite = false;
+          renameSync(sessionFile, sessionFile + ".saved");
+          mkdirSync(sessionFile);
+        }
         manager.appendCustomEntry(customType, data);
-        if (loseAcknowledgement && customType === CUSTOM_ENTRY_TYPE) throw new Error("snapshot acknowledgement lost");
+        if (loseAcknowledgement && targeted) throw new Error("snapshot acknowledgement lost");
       } });
       if (operation !== "create_goal") {
         await h.runTool("create_goal", { objective: "Проверить восстановление снимка цели" });
@@ -56,7 +65,8 @@ for (const operation of ["create_goal", "amend_goal", "resume_goal", "update_goa
         await passAgreementCheck(h);
       }
       const existingId = h.snapshot().goal?.goalId;
-      if (timing === "before") {
+      if (timing === "before" && operation === "update_goal") blockCompletionWrite = true;
+      else if (timing === "before") {
         await rename(sessionFile, sessionFile + ".saved");
         await mkdir(sessionFile);
       } else loseAcknowledgement = true;

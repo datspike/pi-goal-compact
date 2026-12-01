@@ -99,7 +99,7 @@ for (const mode of [undefined, "outcome"] as const) {
       } else {
         assert.match(frame.content, /Время считает Pi/);
         assert.match(frame.content, /сразу начни его/);
-        assert.match(frame.content, /чем сделанное отвечает условиям договора/);
+        assert.match(frame.content, /по инструкции инструмента/);
       }
       const prepared = { messagesToSummarize: [{ ...frame, role: "custom", timestamp: 1, display: false }], turnPrefixMessages: [] } as Parameters<typeof filterGoalCompactionInput>[0];
       filterGoalCompactionInput(prepared);

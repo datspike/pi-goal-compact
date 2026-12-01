@@ -8,7 +8,7 @@ const work = ["get_goal", { view: "status" }] satisfies [string, object];
 const createResearch = ["create_goal", { mode: "research", objective: "Сравнить способы выгрузки.", agreement: AGREEMENT, self_decided: [] }] satisfies [string, object];
 const script: ProbeScript = {
   calls: { 1: createResearch, 2: work, 3: ["ask_user", {}], 4: ["try_nested_question", {}], 5: work,
-    6: ["update_goal", { status: "complete", verification: "Сравнение завершено." }], 7: ["update_goal", { status: "complete" }], 8: ["ask_user", {}] },
+    6: ["update_goal", { status: "complete", verification: "Сравнение завершено." }], 7: ["update_goal", { status: "complete", verification: "Сравнение завершено." }], 8: ["ask_user", {}] },
   heavySteps: [4], lastStep: 9,
 };
 

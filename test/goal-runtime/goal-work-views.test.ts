@@ -128,10 +128,10 @@ test("verification belongs to its work revision and old evidence cannot complete
   assert.equal((await current(harness)).latestUsefulVerification, "Тесты проходят.");
   await harness.runTool("update_goal_work", { goal_id: goalId, expected_revision: 1, state: closed("Добавлена новая работа") });
   assert.equal((await current(harness)).latestUsefulVerification, null);
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await harness.reloadSession("reload");
   assert.equal((await current(harness)).latestUsefulVerification, null);
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await verify("Повторная проверка пройдена.");
   assert.equal((await current(harness)).latestUsefulVerification, "Повторная проверка пройдена.");
   await harness.runTool("update_goal", { status: "complete" });

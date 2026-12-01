@@ -145,7 +145,7 @@ test("a working report with language findings does not replace the verifying rep
   const harness = createRuntimeHarness();
   await harness.runCommand("ship reports");
   await harness.runTool("report_goal_progress", { ...reportParams(), changed: "Controlled flow validated, блокеры отсутствуют." });
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт со статусом verifying/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await harness.runTool("report_goal_progress", { ...reportParams(), status: "verifying", verification: "Проверка завершена." });
   const completed = await harness.runTool("update_goal", { status: "complete" });
   assert.equal((completed as { details: { status: string } }).details.status, "complete");
@@ -182,9 +182,9 @@ test("amendment blocks an immediate completion race and requires a new verifying
   await harness.runCommand("ship reports");
   await harness.runTool("report_goal_progress", { ...reportParams(), status: "verifying", verification: "Проверка завершена." });
   await harness.runTool("amend_goal", { amendment: "Дополнительно проверить восстановление." });
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт со статусом verifying/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await new Promise((resolve) => setImmediate(resolve));
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт со статусом verifying/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await harness.runTool("report_goal_progress", { ...reportParams(), status: "verifying", verification: "Новая проверка завершена." });
   const completed = await harness.runTool("update_goal", { status: "complete" });
   assert.equal((completed as { details: { status: string } }).details.status, "complete");

@@ -438,8 +438,10 @@ export function createGoalSession(pi: ExtensionAPI) {
       await reportGoal("publish", report, ctx, `update_goal:${fingerprint}`);
       return null;
     } catch (error) {
+      const pending = unconfirmedWrite();
+      if (pending) return canonicalFailure("update_goal", pending);
       return { ok: false, operation: "update_goal", applied: false, stage: "canonical", retryable: false, goal,
-        message: say(`Текст проверки не записан: ${error instanceof Error ? error.message : String(error)}`, `The verification text was not recorded: ${error instanceof Error ? error.message : String(error)}`),
+        message: say(`Не удалось завершить запись проверки: ${error instanceof Error ? error.message : String(error)}`, `Could not finish recording verification: ${error instanceof Error ? error.message : String(error)}`),
         remediation: say("Прочитай get_goal; цель не закрыта.", "Read get_goal; the goal is not closed.") };
     }
   };
@@ -480,35 +482,36 @@ export function createGoalSession(pi: ExtensionAPI) {
         message: say("Поправка цели ещё не записана в документ; закрывать рано.", "The goal amendment is not yet in the document; it is too early to close."), goal,
         remediation: say("Восстанови поправку через amend_goal(amendment_id), затем повтори закрытие.", "Repair the amendment with amend_goal(amendment_id), then retry completion.") };
     }
+    const completionReturn = features().completionReturn;
     const fingerprint = goal ? completionFingerprint(goal, projections.current()?.goalId === goal.goalId ? projections.current()!.workRevision : 0) : "";
-    // Первая попытка при этих договорённости и плане возвращает договорённость (Д3, решение 0005). Правка любого
-    // из них меняет отпечаток, и сверка нужна заново (Т6.3). Текст проверки из того же вызова засчитывается этой паре.
-    let returned: GoalResult | null = null;
-    if (goal && goal.status !== "complete" && features().completionReturn && goal.completionCheck !== fingerprint) {
-      const checked = cloneGoal(goal);
-      checked.completionCheck = fingerprint;
-      try { await saveGoalChange(checked, source, ctx); }
-      catch (error) {
-        if (error instanceof GoalCanonicalWriteError) return canonicalFailure("update_goal", error);
-        throw error;
+    // Прежняя отметка могла быть записана вместе с проверкой до показа договора.
+    const check = `after-return:${fingerprint}`;
+    if (goal && goal.status !== "complete" && completionReturn) {
+      if (goal.completionCheck !== check) {
+        const checked = cloneGoal(goal);
+        checked.completionCheck = check;
+        try { await saveGoalChange(checked, source, ctx); }
+        catch (error) {
+          if (error instanceof GoalCanonicalWriteError) return canonicalFailure("update_goal", error);
+          throw error;
+        }
+        return { ok: false, operation: "update_goal", applied: false, stage: "agreement_check", retryable: true, goal: checked,
+          message: completionReturnMessage(checked),
+          remediation: say("Если обязательное условие не подтверждено, продолжай работу. Иначе передай verification в update_goal(complete) для этой редакции и плана.", "If a required condition is unverified, keep working. Otherwise pass verification to update_goal(complete) for this agreement and plan.") };
       }
-      returned = { ok: false, operation: "update_goal", applied: false, stage: "agreement_check", retryable: true, goal: checked,
-        message: completionReturnMessage(checked),
-        remediation: say("Сверь работу с договорённостью. Если чего-то не хватает, продолжай работу; иначе снова вызови update_goal(complete), не меняя договорённость и план.", "Check the work against the agreement. If something is missing, keep working; otherwise call update_goal(complete) again without changing the agreement or the plan.") };
+      if (!verification?.trim()) {
+        return { ok: false, operation: "update_goal", applied: false, stage: "canonical", retryable: false, goal,
+          message: say("Цель не закрыта: после возврата договорённости передай verification в этом вызове.", "The goal is not closed: after the agreement is returned, pass verification in this call."),
+          remediation: say("Сверь каждый пункт «Готово, когда»; если обязательное условие не подтверждено, не закрывай цель.", "Check each Done when item; do not close if a required condition is unverified.") };
+      }
     }
     if (goal && goal.status !== "complete" && verification?.trim()) {
-      const failure = await recordCompletionVerification(goal, verification, fingerprint, ctx);
+      const failure = await recordCompletionVerification(goal, verification, completionReturn ? check : fingerprint, ctx);
       if (failure) return failure;
     }
     // Цель без отчётов и плана и раньше закрывалась без verifying; для неё ничего не добавляем.
     const managed = projections.isManaged();
     const verified = !managed || projections.isCompletionReady();
-    if (returned) {
-      const note = !managed ? ""
-        : verified ? say("Проверка для этой редакции и плана записана.", "The verification for this agreement and plan is recorded.")
-          : say("Во втором вызове передай verification: чем сделанное отвечает каждому пункту «Готово, когда».", "In the second call pass verification: how the work meets each \"Done when\" item.");
-      return note ? { ...returned, message: `${returned.message}\n\n${note}` } : returned;
-    }
     if (goal && goal.status !== "complete" && !verified) {
       return { ok: false, operation: "update_goal", applied: false, stage: "canonical", retryable: false,
         message: say("Для закрытия нужен свежий отчёт со статусом verifying для этой редакции и плана.", "Completion needs a fresh verifying progress report for this agreement and plan."), goal,

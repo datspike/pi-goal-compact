@@ -12,7 +12,7 @@ const script: ProbeScript = {
     3: ["bg_wait", {}],
     5: ["get_goal", { view: "status" }],
     6: ["update_goal", { status: "complete", verification: "Выгрузки совпали; сравнение завершено, оценка времени ниже минимума." }],
-    7: ["update_goal", { status: "complete" }],
+    7: ["update_goal", { status: "complete", verification: "Выгрузки совпали, обязательные условия проверки соблюдены." }],
   }, heavySteps: [], lastStep: 8,
 };
 

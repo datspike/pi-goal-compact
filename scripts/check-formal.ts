@@ -43,7 +43,7 @@ export const RUNS: readonly Run[] = [
   { model: "Agreement", bug: "noTailCopy", expect: "P7_OneCurrentAgreement", meaning: "новая редакция не видна ни в начале, ни в конце окна" },
   { model: "Agreement", bug: "noCloseNote", expect: "P15_ClosedNoted", meaning: "закрытая цель в начале окна без пометки" },
   { model: "Agreement", bug: "ignoreRevisions", expect: "P8_NoStaleClose", meaning: "возврат договорённости не привязан к версиям" },
-  { model: "Agreement", bug: "noVerifying", expect: "P8_NoStaleClose", meaning: "закрытие без отчёта verifying" },
+  { model: "Agreement", bug: "oldVerifying", expect: "P8_NoStaleClose", meaning: "пустой повтор закрывает по ранее записанному verifying" },
   { model: "Agreement", bug: "noOwnerCheck", expect: "P9_OwnerOnlyEdits", meaning: "договорённость правится в автономном прогоне" },
   { model: "Agreement", bug: "verifyOnly", expect: "P8_NoStaleClose", meaning: "текст проверки закрывает цель без возврата договорённости" },
   { model: "ModelTransfer", bug: "none", expect: null, meaning: "исправная модель передачи" },

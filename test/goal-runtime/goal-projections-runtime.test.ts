@@ -170,7 +170,7 @@ test("a report with language findings is accepted and the notes come back in the
   assert.ok(result.details.languageNotes.every((note) => note.repair.length > 0 && !Object.prototype.hasOwnProperty.call(note, "excerpt")));
   assert.doesNotMatch(JSON.stringify(result.details.languageNotes), /Controlled flow validated/);
   await harness.reloadSession("reload");
-  await assert.rejects(() => harness.runTool("update_goal", { status: "complete" }), /свежий отчёт со статусом verifying/);
+  await assert.rejects(() => harness.runTool("update_goal", { status: "complete", verification: undefined }), /передай verification/);
   await publishNotes(harness, { status: "verifying", phase: "проверка", verification: "Проверка завершена.", nextStep: "Завершить цель." });
   await harness.reloadSession("reload");
   const completed = await harness.runTool("update_goal", { status: "complete" });
