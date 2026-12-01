@@ -46,7 +46,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
   let chain: Chain | undefined;
   let manual = false;
   let seenAbort = false;
-  let unsafeToolResult = false;
+  let previousToolOutcome: "success" | "shell-exit" | "unknown" = "success";
   let incomplete: Incomplete | undefined;
   let outputUsed = { empty: 0, length: 0 };
   let requestAdmitted: Attempt | undefined;
@@ -64,6 +64,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
   const runningTools = new Set<string>();
   // Вызовы, по которым Pi прислал старт в текущем запросе: только они могли выполниться.
   const startedCalls = new Set<string>();
+  const completedShellErrors = new Set<string>();
   let drainingSessionId: string | undefined;
   let childRecovery: ChildProviderRecovery | undefined;
   let manualOffer: ManualOffer | undefined;
@@ -191,7 +192,9 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
       if (!manualRun || actionId(event.message.details) !== manualRun.id || !sameManualTarget(ctx, manualRun) || !canRecover(ctx) || currentGoal()) ctx.abort();
     } else manualRun = undefined;
     clear();
-    manual = seenAbort = unsafeToolResult = false;
+    manual = seenAbort = false;
+    previousToolOutcome = "success";
+    completedShellErrors.clear();
     requestAdmitted = undefined;
     response = undefined;
     modelChangeCancelled = outputModelChanged = false;
@@ -269,7 +272,17 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
     runningTools.add(event.toolCallId);
     startedCalls.add(event.toolCallId);
   });
-  pi.on("tool_execution_end", event => { runningTools.delete(event.toolCallId); });
+  pi.on("tool_execution_end", event => {
+    if (!runningTools.delete(event.toolCallId) || !event.isError || event.toolName !== "bash") return;
+    const result: unknown = event.result?.structuredContent;
+    if (!result || typeof result !== "object" || !("exit_code" in result)) return;
+    const code = result.exit_code;
+    // Для bash код есть при штатном выходе; коды таймаута, сбоя обёртки и сигнала не подтверждают исход.
+    if (typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 128 || code === 124 || code === 125) return;
+    if (pi.getAllTools().some(tool => tool.name === "bash" && tool.sourceInfo.path === "builtin:bash")) {
+      completedShellErrors.add(event.toolCallId);
+    }
+  });
   pi.on("after_provider_response", (event, ctx) => {
     if (request) request.status = event.status;
     if (!canRecover(ctx)) return;
@@ -289,7 +302,10 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
     }
     if (message.stopReason === "aborted") { seenAbort = true; return; }
     if (message.stopReason !== "error") {
-      if (event.toolResults.length) unsafeToolResult = event.toolResults.some(result => result.isError);
+      if (event.toolResults.length) {
+        const errors = event.toolResults.filter(result => result.isError);
+        previousToolOutcome = errors.length === 0 ? "success" : errors.every(result => completedShellErrors.has(result.toolCallId)) ? "shell-exit" : "unknown";
+      }
       clear();
       const model = modelRef(ctx.model);
       if (!canRecover(ctx) || manual || manualRun || outputModelChanged || `${message.provider}/${message.model}` !== model) return;
@@ -297,7 +313,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
       const empty = message.stopReason === "stop" && !toolCall && !message.content.some(part => part.type === "text" && part.text.trim());
       const kind = message.stopReason === "length" ? "length" : empty ? "empty" : undefined;
       if (kind) incomplete = { kind, entryId: event.messageEntryId, sessionId: ctx.sessionManager.getSessionId(), goalId: currentGoal()?.goalId, model,
-        unsafe: unsafeToolResult || toolCall || event.toolResults.length > 0 || runningTools.size > 0 };
+        unsafe: previousToolOutcome !== "success" || toolCall || event.toolResults.length > 0 || runningTools.size > 0 };
       return;
     }
     const goal = currentGoal();
@@ -306,7 +322,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
     const errorClass = classify(message.errorMessage, response?.status);
     // Неизвестен только исход вызова, который Pi действительно начал: вызов из оборванного ответа без старт-события не выполнялся.
     const unsafeCalls = message.content.some(part => part.type === "toolCall" && startedCalls.has(part.id));
-    if (errorClass !== "not-admitted" && (unsafeToolResult || event.toolResults.length || runningTools.size || unsafeCalls)) {
+    if (errorClass !== "not-admitted" && (previousToolOutcome === "unknown" || event.toolResults.length || runningTools.size || unsafeCalls)) {
       stop(ctx, "unsafe-tool-result");
       ctx.abort();
       return;
@@ -457,6 +473,7 @@ export function registerProviderRetry(pi: ExtensionAPI, session: GoalSession, co
 
   pi.on("before_provider_request", (_event, ctx) => {
     startedCalls.clear();
+    completedShellErrors.clear();
     if (runId && enabled() && supportedHost(ctx) && !session.runIsForeign()) request = { id: `${runId}:${++requestCount}` };
     const admitted = requestAdmitted;
     if (!admitted) return;

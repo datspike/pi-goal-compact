@@ -21,7 +21,9 @@ const secondInput = "Следующая реплика с вложением.";
 const attachment = { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==" };
 
 type Variant = "switch" | "disabled" | "escape" | "escape-during-selection" | "unknown-abort" | "plain-chat" | "chat-recovery" | "chat-manual" | "chat-manual-stale" | "chat-manual-unsafe" | "legacy-owner" | "retry-after" | "manual-after-admit" | "manual-during-selection" | "input-after-admit" | "input-after-send" | "input-after-escape" | "input-after-model-change" | "output-empty" | "output-length" | "output-cancel" | "output-mixed-cap" | "output-unsafe" | "output-goal-length" | "output-goal-empty" | "output-goal-cap";
-type StreamFailure = "stream-unexecuted" | "stream-unsafe";
+type StreamFailure = "stream-unexecuted" | "stream-unsafe" | "stream-shell-exit" | "stream-shell-timeout";
+const socketFailure = "terminated: other side closed (UND_ERR_SOCKET)";
+const shellOutput = "Локальная проверка отклонена.";
 
 async function run(variant: Variant | StreamFailure) {
   const cwd = await mkdtemp(join(tmpdir(), "goal-provider-retry-"));
@@ -35,6 +37,7 @@ async function run(variant: Variant | StreamFailure) {
   const output = variant.startsWith("output-");
   const outputGoal = variant.startsWith("output-goal-");
   const streamFailure = variant.startsWith("stream-");
+  const shell = variant === "stream-shell-exit" || variant === "stream-shell-timeout";
   const toolStarts: string[] = [];
   let goal: ReturnType<typeof compose>["goal"] | undefined;
   let submit: ((second?: boolean) => Promise<void>) | undefined;
@@ -89,11 +92,14 @@ async function run(variant: Variant | StreamFailure) {
       }
       if (streamFailure && n > 0) {
         message.stopReason = n === 1 || n === 3 ? "toolUse" : n === 2 ? "error" : "stop";
-        message.content = n === 1 || n === 2
+        message.content = n === 1 && shell ? [{ type: "toolCall", id: "prior-call", name: "bash", arguments: {
+          command: variant === "stream-shell-exit" ? `printf '%s\n' '${shellOutput}'; exit 1` : "printf 'Command exited with code 1\n'; sleep 5",
+          ...(variant === "stream-shell-timeout" ? { timeout: 0.1 } : {}),
+        } }] : n === 1 || n === 2 && !shell
           ? [{ type: "toolCall", id: n === 1 ? "prior-call" : "unexecuted-call", name: "retry_fixture", arguments: {} }]
-          : n === 3 ? [{ type: "toolCall", id: "fixture-hold", name: "report_goal_progress", arguments: hold }]
+          : n === 2 ? [] : n === 3 ? [{ type: "toolCall", id: "fixture-hold", name: "report_goal_progress", arguments: hold }]
           : [{ type: "text", text: "Готов полезный результат." }];
-        if (n === 2) message.errorMessage = "WebSocket closed 1000";
+        if (n === 2) message.errorMessage = shell ? socketFailure : "WebSocket closed 1000";
         else delete message.errorMessage;
       }
       const stream = createAssistantMessageEventStream();
@@ -105,7 +111,7 @@ async function run(variant: Variant | StreamFailure) {
           await submit?.();
           await submit?.(true);
         }
-        if (message.stopReason !== "error" && message.stopReason !== "aborted") await options?.onResponse?.({ status: 200, headers: {} }, model);
+        if (shell || message.stopReason !== "error" && message.stopReason !== "aborted") await options?.onResponse?.({ status: 200, headers: {} }, model);
         const streamedCall = streamFailure && n === 2 ? message.content[0] : undefined;
         stream.push({ type: "start", partial: streamedCall ? { ...message, content: [] } : message });
         if (streamedCall?.type === "toolCall") {
@@ -142,7 +148,7 @@ async function run(variant: Variant | StreamFailure) {
     });
   }] });
   await loader.reload();
-  const { session } = await createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime: runtime, model: { ...models[0]!, provider: "openai", api: "retry-probe", baseUrl: "http://127.0.0.1:1" }, resourceLoader: loader, sessionManager: manager, noTools: "builtin", settingsManager: SettingsManager.inMemory({ retry: { enabled: !streamFailure, maxRetries: 1, baseDelayMs: 1 }, compaction: { enabled: false } }) });
+  const { session } = await createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime: runtime, model: { ...models[shell ? 1 : 0]!, provider: "openai", api: "retry-probe", baseUrl: "http://127.0.0.1:1" }, resourceLoader: loader, sessionManager: manager, ...(shell ? { tools: ["+bash"] } : { noTools: "builtin" as const }), settingsManager: SettingsManager.inMemory({ retry: { enabled: !streamFailure, maxRetries: 1, baseDelayMs: 1 }, compaction: { enabled: false } }) });
   submit = (second = false) => session.prompt(second ? secondInput : newInput, { streamingBehavior: "steer", ...(second ? { images: [attachment] } : {}) });
   try {
     session.subscribe(event => { if (event.type === "auto_retry_start") standardRetries++; });
@@ -380,6 +386,28 @@ test("SDK: обрыв после инструмента с неясным исх
   assert.deepEqual(toolStarts, ["fixture-goal", "prior-call"]);
   assert.equal(toolExecutions, 1);
   assert.equal(requests.length, 3);
+  assert.equal(pause?.kind, "recovery");
+  assert.ok(rows.some(row => row.type === "custom" && (row.data as { reason?: string } | undefined)?.reason === "unsafe-tool-result"));
+});
+
+test("SDK: обрыв сокета после завершившегося bash повторяет только запрос к модели", async () => {
+  const { requests, toolStarts, rows, pause } = await run("stream-shell-exit");
+  assert.deepEqual(toolStarts, ["fixture-goal", "prior-call", "fixture-hold"]);
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests[3], requests[2]);
+  assert.match(requests[3]!.context, /Локальная проверка отклонена/);
+  assert.match(requests[3]!.context, /Command exited with code 1/);
+  assert.notEqual(pause?.kind, "recovery");
+  const failure = rows.find(row => row.type === "message" && row.message.role === "assistant" && row.message.errorMessage === socketFailure);
+  assert.ok(failure && rows.some(row => row.type === "context_edit" && row.targetId === failure.id && row.replacement === null));
+  assert.ok(rows.some(row => row.type === "message" && row.message.role === "assistant" && row.message.content.some(part => part.type === "text" && part.text === "Готов полезный результат.")));
+});
+
+test("SDK: обрыв сокета после таймаута bash оставляет паузу, даже если вывод похож на код выхода", async () => {
+  const { requests, toolStarts, rows, pause } = await run("stream-shell-timeout");
+  assert.deepEqual(toolStarts, ["fixture-goal", "prior-call"]);
+  assert.equal(requests.length, 3);
+  assert.match(requests[2]!.context, /Command timed out/);
   assert.equal(pause?.kind, "recovery");
   assert.ok(rows.some(row => row.type === "custom" && (row.data as { reason?: string } | undefined)?.reason === "unsafe-tool-result"));
 });

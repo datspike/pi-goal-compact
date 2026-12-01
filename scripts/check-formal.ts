@@ -58,6 +58,7 @@ export const RUNS: readonly Run[] = [
   { model: "ProviderRetry", bug: "doubleOwner", expect: "RetryOneOwner", meaning: "продолжение доступно одновременно со штатным повтором" },
   { model: "ProviderRetry", bug: "ignoreDeadline", expect: "RetryDeadline", meaning: "просроченная попытка по-прежнему разрешена на Astra" },
   { model: "ProviderRetry", bug: "doubleSwitch", expect: "RetryOnlyOneSwitch", meaning: "в одной цепочке разрешён второй переход" },
+  { model: "ProviderRetry", bug: "ignoreToolOutcome", expect: "RetryKnownToolOutcome", meaning: "повтор разрешён при неизвестном исходе инструмента" },
   { model: "Recovery", bug: "none", expect: null, meaning: "исправная модель переполнения" },
   { model: "Recovery", bug: "lengthResets", expect: "P19_LengthKeepsAttempts", meaning: "обычный обрыв по length обнуляет попытки сжатия" },
   { model: "Recovery", bug: "lengthIsSuccess", expect: "P19_LengthKeepsAttempts", meaning: "пустой обрыв по length считается успешным ходом" },
