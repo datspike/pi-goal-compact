@@ -310,7 +310,7 @@ type SummaryResponse = {
     usage?: Usage | undefined;
 };
 
-// truncated отделён от invalid-response: ответ оборван пределом вывода, и это лечится окном, а не форматом сводки.
+// length сам по себе не различает предел генерации и нехватку места в окне.
 export type CompactionFailureReason = "aborted" | "context-changed" | "invalid-response" | "truncated" | "request-failed" | "insufficient-window" | "unsupported" | "request-too-large";
 
 /** Отдельный способ отправки сводки; проверки ответа и принадлежности операции остаются общими. */
@@ -339,7 +339,7 @@ export type CompactionSummaryResult = {
 };
 
 class SummaryFailure extends Error {
-    /** detail — слова провайдера или сети: без них сбой запроса нельзя разобрать по журналу. */
+    /** Причина отказа провайдера или расчёт локального ограничения без текста запроса. */
     constructor(readonly reason: CompactionFailureReason, readonly detail?: string) {
         super(reason);
         this.name = "SummaryFailure";
@@ -602,7 +602,9 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
         inputTokens = guard.transport ? guard.transport.inputTokens(prompt) : estimateTokens({ role: "user", content: `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`, timestamp: 0 });
         const budget = calculateCompactBudget({ capability: guard.capability, inputTokens, taskTokens: 0, requestedOutputTokens: maxTokens, modelMaxTokens: model.maxTokens });
         if (!budget.allowed)
-            throw new SummaryFailure(budget.reason!);
+            throw new SummaryFailure(budget.reason!, budget.reason === "insufficient-window"
+                ? `window=${budget.window}, estimatedInput=${inputTokens}, outputReserve=${budget.outputReserve}, margin=${budget.margin}, requestedOutput=${maxTokens}`
+                : undefined);
     }
     let payloadFailure: unknown;
     const options: ModelsApiStreamOptions<Api> = { maxTokens, signal, cacheRetention: "none" };
@@ -663,7 +665,7 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
     }
     if (response?.stopReason === "length") {
         if (guard)
-            throw new SummaryFailure("truncated");
+            throw new SummaryFailure("truncated", `requestedOutput=${maxTokens}, output=${response.usage?.output ?? "?"}, input=${response.usage?.input ?? "?"}, cacheRead=${response.usage?.cacheRead ?? "?"}`);
         throw new Error("Summary was cut by the output limit");
     }
     if (!Array.isArray(response?.content)) {

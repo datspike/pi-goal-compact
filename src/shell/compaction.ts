@@ -323,7 +323,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 			} else if (command !== "status") await window.select(ctx, command as ContextMode);
 			const policy = window.policy(ctx);
 			const appendState = appendAllowed ? (appendEnabled ? "on" : "off") : "forbidden";
-			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}`);
+			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}`);
 			if (appendAllowed && appendEnabled) notice(ctx, say("Append включён на это окно до /new; при отказе будет обычная сводка с причиной.", "Append is on for this window until /new; on refusal a standard summary runs and names the reason."));
 			window.updateFooter(ctx);
 		},

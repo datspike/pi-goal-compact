@@ -331,18 +331,34 @@ describe("режимы окна", () => {
     expect(runtime.ctx.model.contextWindow).toBe(272_000);
   });
 
-  test("длинный режим берёт окно сессии у любого провайдера с точным длинным ценовым уровнем", async () => {
-    const runtime = fakePi({ modelProvider: "custom", registryContextWindow: 272_000, registryTiers: [{ inputTokensAbove: 272_000 }] });
-    await runtime.command("long-chat");
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
-    expect(runtime.notices.some((entry) => entry.text.includes("source=session-override"))).toBe(true);
-  });
-
-  for (const registryContextWindow of [272_000, 600_000]) test(`без длинного ценового уровня остаётся economy (окно реестра ${registryContextWindow})`, async () => {
-    const runtime = fakePi({ modelProvider: "custom", registryContextWindow, registryTiers: [] });
+  test("ценовой порог не увеличивает окно маршрута", async () => {
+    const runtime = fakePi({ registryContextWindow: 272_000, registryTiers: [{ inputTokensAbove: 272_000 }] });
     await runtime.command("long-chat");
     expect(runtime.ctx.model.contextWindow).toBe(272_000);
-    expect(runtime.notices.some((entry) => entry.text.includes("нет доступного long-tier"))).toBe(true);
+    expect(runtime.notices.some((entry) => entry.text.includes("нет подтверждённого окна"))).toBe(true);
+  });
+
+  for (const [registryContextWindow, registryTiers] of [[500_000, [{ inputTokensAbove: 272_000 }]], [1_000_000, []]] as const) {
+    test(`длинное окно не зависит от цены: ${registryContextWindow}`, async () => {
+      const runtime = fakePi({ registryContextWindow, registryTiers: [...registryTiers] });
+      await runtime.command("long-once");
+      expect(runtime.ctx.model.contextWindow).toBe(372_000);
+      await runtime.command("long-chat");
+      expect(runtime.ctx.model.contextWindow).toBe(Math.min(registryContextWindow, 600_000));
+    });
+  }
+
+  test("проверенный маршрут расширяет сводку даже в economy, но не соседний адрес", async () => {
+    const route = { provider: "custom", model: "large", baseUrl: "http://127.0.0.1:1", contextWindow: 600_000, source: "probe" };
+    for (const exact of [true, false]) {
+      const runtime = fakePi({ modelProvider: route.provider, modelId: route.model, registryContextWindow: 272_000, registryTiers: [],
+        compactCapabilities: [exact ? route : { ...route, baseUrl: "http://127.0.0.1:2" }] });
+      await runtime.command("status");
+      expect(runtime.ctx.model.contextWindow).toBe(272_000);
+      expect(runtime.notices.at(-1)?.text).toContain(`окно сводки=${exact ? 600_000 : 272_000}`);
+      await runtime.command("long-once");
+      expect(runtime.ctx.model.contextWindow).toBe(exact ? 372_000 : 272_000);
+    }
   });
 
   test("long-once возвращается к economy только после успешного сжатия", async () => {

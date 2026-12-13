@@ -107,7 +107,7 @@ If compaction is saved but the new model cannot be applied or the compacted cont
 - `long-chat` — up to 600 thousand for the whole conversation.
 - `off` — the model registry window without the extension's cap.
 
-Enlarged modes turn on only if the model's entry in Pi's registry declares such a window and a pricing tier for it. The extension does not edit `models.json`: the window is overridden for the current session only.
+Long modes require a verified window larger than `economy`. Pi’s registry or a larger exact `compactCapabilities` entry supplies the window, not the pricing tier. `/context status` shows the working and summary windows separately. Summaries can use the verified route capacity even in `economy`. Requests above a pricing threshold may cost more. The extension does not edit `models.json`.
 
 ### Append compaction for the current window
 
@@ -131,7 +131,7 @@ Language and the compaction window are set in Pi's `settings.json`:
 ```
 
 - `language` — `ru` (the default) or `en`: the language of goal prompts, summaries and notifications. The older `summaryLanguage` key is also read.
-- `compactCapabilities` — verified windows of the summary request for exact provider routes. Use it when a route actually accepts more than the registry declares.
+- `compactCapabilities` — verified windows matched by exact `provider`, `model`, and `baseUrl`. Supply `contextWindow` and evidence in `source`. For summaries this entry replaces the registry window. By default the full model output maximum is reserved; set `outputLimitEnforced: true` to reserve only the requested limit when the route actually enforces it.
 - `appendCompaction` permits append but does not enable it: `false` and `true` both leave the mode off until the owner turns it on in the window with `/context append on`. This extension does not change the working installation or its settings.
 
 Goal behavior is configured in `goal-reports.json`: globally in Pi's agent directory and per project in `.pi/goal-reports.json`. The project file overrides only the fields it names; feature switches are merged one by one.

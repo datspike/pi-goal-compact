@@ -333,6 +333,18 @@ test("standard compact uses the service model without changing the active identi
 	expect(fixture.ctx.model).toBe(fixture.activeModel);
 });
 
+test("при нехватке окна сводка показывает расчёт и не уходит провайдеру", async () => {
+	const fixture = guardedFixture();
+	const failures: string[] = [];
+	await compactWith(fixture.event, fixture.ctx, {
+		capability: { window: 10_000, source: "fixture", outputLimitEnforced: false },
+		onFailure: (reason, detail) => failures.push(`${reason}: ${detail}`),
+	});
+	expect(fixture.calls).toHaveLength(0);
+	expect(failures[0]).toContain("insufficient-window: window=10000, estimatedInput=");
+	expect(failures[0]).toContain("outputReserve=8192, margin=4096");
+});
+
 test("standard compact classifies invalid responses and request failures separately", async () => {
 	const invalid = guardedFixture();
 	invalid.response = { stopReason: "stop", content: [{ type: "text", text: "не структурировано" }] };

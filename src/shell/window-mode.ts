@@ -1,24 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveCompactCapability, type CompactCapabilityOverride } from "../compaction/compact-budget.js";
-import { ECONOMY_WINDOW, formatFooter, LONG_CHAT_MAXIMUM, resolvePolicy, type ContextMode } from "../compaction/policy.js";
+import { formatFooter, resolvePolicy, type ContextMode } from "../compaction/policy.js";
 import { appendMode, restoreMode } from "../compaction/session-mode.js";
 import { STATUS_KEY, withCurrentRecordNames } from "../records.js";
 import type { Say } from "../language.js";
 import { notice } from "./notice.js";
-
-type RegistryDeclaration = { contextWindow?: number; hasLongPricingTier: boolean };
-
-/** Окно и ценовой уровень берутся из точной записи реестра моделей, не из текущей подмены окна. */
-function modelDeclaration(ctx: ExtensionContext): RegistryDeclaration {
-	const model = ctx.model;
-	const candidate = model && ctx.modelRegistry.getAll().find((entry) => entry.provider === model.provider && entry.id === model.id);
-	const contextWindow = candidate?.contextWindow;
-	const hasLongPricingTier =
-		contextWindow !== undefined && Number.isFinite(contextWindow) &&
-		contextWindow >= ECONOMY_WINDOW &&
-		(candidate?.cost?.tiers?.some((tier) => Number.isFinite(tier.inputTokensAbove) && tier.inputTokensAbove >= contextWindow) ?? false);
-	return contextWindow === undefined ? { hasLongPricingTier } : { contextWindow, hasLongPricingTier };
-}
 
 export interface WindowMode {
 	readonly mode: () => ContextMode;
@@ -45,11 +31,14 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 	let windowErrorNotified = false;
 	let lastWindowError = "";
 
-	const resolved = (ctx: ExtensionContext) => {
-		const declaration = modelDeclaration(ctx);
-		const longTier = declaration.hasLongPricingTier;
-		return resolvePolicy(mode, ctx.model, declaration.contextWindow, { ...(longTier ? { sessionOverrideWindow: LONG_CHAT_MAXIMUM } : {}), longPricingTierAvailable: longTier });
-	};
+	// Для рабочего окна и сводки используем один и тот же маршрут. Временное
+	// окно модели и цена токена не подтверждают её вместимость.
+	const declared = (ctx: ExtensionContext) => ctx.model && ctx.modelRegistry.find(ctx.model.provider, ctx.model.id)?.contextWindow;
+	const capability = (ctx: ExtensionContext) => ctx.model
+		? resolveCompactCapability(ctx.model, declared(ctx), overrides)
+		: { window: 0, source: "unsupported" as const, outputLimitEnforced: false };
+	const resolved = (ctx: ExtensionContext) =>
+		resolvePolicy(mode, ctx.model, declared(ctx), { sessionOverrideWindow: capability(ctx).window });
 	const policy = (ctx: ExtensionContext) => {
 		const current = resolved(ctx);
 		const actualWindow = ctx.model?.contextWindow;
@@ -61,9 +50,6 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 			source: mode === "off" ? "off" as const : "fallback" as const,
 		};
 	};
-	const capability = (ctx: ExtensionContext) => ctx.model
-		? resolveCompactCapability(ctx.model, ctx.modelRegistry.find(ctx.model.provider, ctx.model.id)?.contextWindow, overrides)
-		: { window: 0, source: "unsupported" as const, outputLimitEnforced: false };
 	let footerSuffix = "";
 	const updateFooter = (ctx: ExtensionContext, suffix?: string): void => {
 		if (suffix !== undefined) footerSuffix = suffix;
@@ -148,7 +134,7 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 			const previousMode = mode;
 			setMode(next);
 			if (!(await ensureWindow(ctx, previousMode)) && next !== "economy" && !windowErrorNotified) {
-				notice(ctx, say("Для точной записи модели нет доступного long-tier; оставлен economy", "The exact model entry has no available long tier; economy is retained"), "error");
+				notice(ctx, say("Для этого маршрута нет подтверждённого окна больше economy; оставлен economy", "No window larger than economy is verified for this route; economy is retained"), "error");
 			}
 			updateFooter(ctx);
 		},

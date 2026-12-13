@@ -9,7 +9,6 @@ export interface ModelIdentity {
 
 export interface PolicyOptions {
 	sessionOverrideWindow?: number;
-	longPricingTierAvailable?: boolean;
 }
 
 export interface ContextPolicy {
@@ -42,9 +41,8 @@ export function resolvePolicy(
 	const registryWindow = validWindow(declaredWindow);
 	const actualWindow = validWindow(model?.contextWindow) ?? 0;
 	const sessionOverrideWindow = validWindow(options.sessionOverrideWindow);
-	const hasLongPricingTier = options.longPricingTierAvailable === true;
-	const useSessionOverride = hasLongPricingTier && mode !== "economy" && mode !== "off" && registryWindow !== undefined && sessionOverrideWindow !== undefined && sessionOverrideWindow > registryWindow;
-	const longCapabilityWindow = hasLongPricingTier ? (useSessionOverride ? sessionOverrideWindow : registryWindow) : undefined;
+	const useSessionOverride = (mode === "long-once" || mode === "long-chat") && registryWindow !== undefined && sessionOverrideWindow !== undefined && sessionOverrideWindow > registryWindow;
+	const longCapabilityWindow = registryWindow === undefined ? undefined : Math.max(registryWindow, sessionOverrideWindow ?? 0);
 	const source: PolicySource = registryWindow === undefined ? "fallback" : useSessionOverride ? "session-override" : "exact-registry";
 	const baseWindow = registryWindow ?? actualWindow;
 	const economyWindow = registryWindow === undefined ? actualWindow : Math.min(ECONOMY_WINDOW, registryWindow);
