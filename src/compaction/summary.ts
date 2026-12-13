@@ -41,7 +41,7 @@ export const RUSSIAN_COMPACTION_FOCUS = `
 В «## Ключевые решения» каждому решению явно ставь статус: «принято», «открыто» или «отклонено». Открытое решение не описывай как принятое, а отклонённый путь не возвращай как действующий. Если пользователь изменил прежнее решение, новое помечай действующим, а прежнее — заменённым.
 Если работа затрагивает несколько связанных объектов — MR, веток, целевых окружений, репозиториев или артефактов с разными версиями — перечисли их все в «## Критический контекст»: идентификатор, source, target и соответствующий артефакт. Не сворачивай набор в один пример, даже когда изменения функционально одинаковые.
 Высказывания пользователя о цели и достижимости результата сохраняй дословно.
-Пиши по-русски также контекст разрезанного хода. Для него используй разделы «## Исходный запрос», «## Прогресс на текущий момент» и «## Контекст для продолжения».
+Встрой нужные сведения из прежней сводки в эти разделы. Не переноси отдельным блоком начало прежнего хода: новый ход обрабатывается отдельно.
 Не переводи и не изменяй точные технические фрагменты: пути, имена файлов, команды, идентификаторы, имена функций, API, сообщения ошибок и код. Сохраняй в смысловом тексте точные пути, необходимые для незавершённой работы, проверок и ограничений. Не создавай блоки <read-files>, <modified-files> или <file-hints>: расширение добавит ограниченные файловые наводки отдельно.`.trim();
 
 export const RUSSIAN_TREE_SUMMARY_INSTRUCTIONS = `Составь краткое структурированное summary оставляемой ветки, чтобы к ней можно было вернуться позже.
@@ -125,7 +125,7 @@ In "## Key Decisions", keep the paths already tried with the reason they were re
 In "## Key Decisions", give every decision an explicit status: "accepted", "open" or "rejected". Do not describe an open decision as accepted, and do not bring a rejected path back as current. If the user changed an earlier decision, mark the new one as current and the earlier one as replaced.
 If the work touches several related objects — MRs, branches, target environments, repositories or artifacts with different versions — list all of them in "## Critical Context": identifier, source, target and the matching artifact. Do not collapse the set into one example, even when the changes are functionally the same.
 Keep the user's statements about the goal and about whether the result is achievable verbatim.
-For a split turn, use the sections "## Original Request", "## Progress So Far" and "## Context Needed to Continue".
+Fold relevant facts from the previous summary into these sections. Do not copy the previous turn as a separate block; a new split turn is handled separately.
 Do not translate or alter exact technical fragments: paths, file names, commands, identifiers, function names, APIs, error messages and code. Keep in the prose the exact paths needed for unfinished work, checks and constraints. Do not create <read-files>, <modified-files> or <file-hints> blocks: the extension adds bounded file hints separately.`.trim();
 
 export const ENGLISH_TREE_SUMMARY_INSTRUCTIONS = `Write a brief structured summary of the branch being left so that it can be resumed later.
@@ -721,10 +721,22 @@ async function summarizeMessages(ctx: ExtensionContext, messages: AgentMessage[]
     return completeSummary(ctx, prompt, maxTokens, signal, guard);
 }
 
-async function summarizeTurnPrefix(ctx: ExtensionContext, messages: AgentMessage[], signal: AbortSignal, maxTokens: number, sources: readonly unknown[], customInstructions: string | undefined, guard?: CompactionRequestGuard): Promise<SummaryResponse> {
-    const instructions = summaryText().turnPrefix;
-    const focusedInstructions = customInstructions ? `${instructions}\n\n${summaryText().extraCompaction}\n${customInstructions}` : instructions;
-    return summarizeMessages(ctx, messages, focusedInstructions, undefined, maxTokens, signal, sources, guard);
+// Остальное место в итоговых 10–12 тысячах символов занимают заголовки и файловые наводки.
+const SUMMARY_CHARS = 9000;
+const PREFIX_CHARS = 3000;
+
+/** Ориентир для автора, не порог приёмки: важные факты не обрезаем. */
+function sizeGuidance(chars: number): string {
+    const words = chars / 10;
+    return language() === "ru"
+        ? `Уложи весь ответ примерно в ${words} слов (${chars} символов с пробелами). Можно короче. Передай состояние работы, а не хронику. Отдели действующие поручения от заменённых. Каждый факт укажи один раз. Для завершённых проверок укажи, что проверяли, что доказано и где. Отличай обнаруженный дефект от сбоя самой проверки. Не возвращай подтверждённое в план. Сохрани условия, причины решений и ссылки, без которых нельзя продолжить.`
+        : `Aim for ${words} words (${chars} characters including spaces) for the entire answer. Shorter is fine. Hand over the current state, not a running log. Distinguish current instructions from superseded ones. State each fact once. For completed checks, state what was tested, what was established and where. Distinguish a detected defect from a broken check. Do not put verified work back on the plan. Retain conditions, reasons for decisions and references needed to resume.`;
+}
+
+/** Инструкции владельца дополняют каждую часть сводки и идут последними. */
+function summaryInstructions(base: string, chars: number, custom?: string): string {
+    const instructions = `${base}\n\n${sizeGuidance(chars)}`;
+    return custom ? `${instructions}\n\n${summaryText().extraCompaction}\n${custom}` : instructions;
 }
 
 /** Генерирует summary на языке расширения для automatic/manual compaction; отказ всегда имеет явный исход. */
@@ -740,9 +752,15 @@ export async function summarizeCompaction(event: SessionBeforeCompactEvent, ctx:
         const preparation = event.preparation;
         const sources = event.branchEntries.flatMap((entry) => entry.type === "compaction" || entry.type === "branch_summary" ? [entry.details] : []);
         const text = summaryText();
-        const instructions = event.customInstructions
-            ? `${text.focus}\n\n${text.extraCompaction}\n${event.customInstructions}`
-            : text.focus;
+        const split = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+        // В запросе предыдущая сводка стоит после переписки, хотя события в ней старше.
+        const chronology = preparation.previousSummary
+            ? language() === "ru"
+                ? "Прежняя сводка старше новых сообщений, хотя стоит после них. В ней начало разрезанного хода новее истории над ним. Сверь ограничения и следующие шаги с последними решениями пользователя и результатами проверок. Сохрани границы разрешений. Не возвращай явно снятые запреты."
+                : "The previous summary predates the new messages even though it appears last. Within it the split turn is newer than the history above it. Reconcile constraints and next steps with the latest user decisions and check results. Preserve the scope of permissions. Do not reinstate explicitly lifted restrictions."
+            : "";
+        const focus = chronology ? `${text.focus}\n\n${chronology}` : text.focus;
+        const instructions = summaryInstructions(focus, split ? SUMMARY_CHARS - PREFIX_CHARS : SUMMARY_CHARS, event.customInstructions);
         const serviceMaxTokens = serviceModel.maxTokens;
         // Не занимаем больше, чем зарезервировано при выборе порога сжатия.
         guard.rewriteLimit = Math.min(preparation.settings.reserveTokens, COMPACTION_RESERVE, serviceMaxTokens);
@@ -756,7 +774,7 @@ export async function summarizeCompaction(event: SessionBeforeCompactEvent, ctx:
             // После фильтра в сжатой части могли остаться только данные прежней сводки.
             summary = unchangedHistory;
         }
-        else if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
+        else if (split) {
             let historyText = preparation.previousSummary ? localizeSummaryStructure(withoutFileTracking(preparation.previousSummary, sources)) : text.noHistory;
             let historyUsage: Usage | undefined;
             if (preparation.messagesToSummarize.length > 0) {
@@ -770,7 +788,10 @@ export async function summarizeCompaction(event: SessionBeforeCompactEvent, ctx:
             else if (preparation.previousSummary && !hasLocalizedSummaryStructure(historyText, false) && !hasLocalizedPrefixStructure(historyText)) {
                 throw new SummaryFailure("invalid-response");
             }
-            const prefix = await summarizeTurnPrefix(ctx, preparation.turnPrefixMessages, event.signal, Math.min(Math.floor(preparation.settings.reserveTokens * 0.5), serviceMaxTokens > 0 ? serviceMaxTokens : Number.POSITIVE_INFINITY), sources, event.customInstructions, guard);
+            const hasHistory = preparation.messagesToSummarize.length > 0 || preparation.previousSummary;
+            const prefixInstructions = summaryInstructions(text.turnPrefix, hasHistory ? PREFIX_CHARS : SUMMARY_CHARS, event.customInstructions);
+            const prefixLimit = Math.min(Math.floor(preparation.settings.reserveTokens * 0.5), serviceMaxTokens > 0 ? serviceMaxTokens : Number.POSITIVE_INFINITY);
+            const prefix = await summarizeMessages(ctx, preparation.turnPrefixMessages, prefixInstructions, undefined, prefixLimit, event.signal, sources, guard);
             guard.validate();
             const prefixText = localizeSummaryStructure(prefix.text);
             if (!hasLocalizedPrefixStructure(prefixText))

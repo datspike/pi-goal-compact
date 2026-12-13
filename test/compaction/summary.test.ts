@@ -225,11 +225,14 @@ test("английскую сводку тоже пишет расширение
 		expect(normal.summary).toContain("Tracked in total: 1 read, 1 modified");
 		expect(normal.summary).not.toMatch(/[А-Яа-я]/);
 		expect(requests[0]).toContain("give every decision an explicit status");
+		expect(requests[0]).toContain("9000 characters");
 		expect(requests[0]).not.toMatch(/[А-Яа-я]/);
 		const message = userMessage("Continue the feature");
 		const split = await compactedWith({ ...event, preparation: { ...event.preparation, isSplitTurn: true, messagesToSummarize: [message], turnPrefixMessages: [message] } }, ctx);
 		expect(split.summary).toContain("**Turn Context (split turn):**\nThis turn started after the history above.");
 		expect(split.summary).toContain("## Original Request\nComplete the feature");
+		expect(requests[1]).toContain("6000 characters");
+		expect(requests[2]).toContain("3000 characters");
 	} finally {
 		setLanguage("ru");
 	}
@@ -251,6 +254,7 @@ test("split-turn compact sends custom instructions to every summary request", as
 		expect(result).toHaveProperty("compaction");
 		expect(requests).toHaveLength(includeHistory ? 2 : 1);
 		for (const request of requests) expect(request).toContain("SPECIAL-OMEGA");
+		expect(requests.at(-1)).toContain(includeHistory ? "3000 символов" : "9000 символов");
 	}
 });
 
@@ -482,6 +486,27 @@ for (const kind of ["small", "oversized", "swallowed-error", "late-route"] as co
 	const result = await compactWith(fixture.event, fixture.ctx, { model: { ...fixture.activeModel, contextWindow: 1048576 }, capability: { window: 1048576, source: "offline exact-route declaration", outputLimitEnforced: false }, onFailure: (reason) => reasons.push(reason) });
 	if (kind === "small") { expect(result).toHaveProperty("compaction"); expect(sent).toBe(1); }
 	else { expect(result).toEqual({ cancel: true }); expect(sent).toBe(0); expect(reasons).toEqual([kind === "late-route" ? "context-changed" : "request-too-large"]); }
+});
+
+test("история и начало хода делят один ориентир длины; без разделения он целиком у истории", async () => {
+	const f = guardedFixture();
+	const message = userMessage("Работа");
+	f.event.preparation.messagesToSummarize = [message];
+	await compactedWith(f.event, f.ctx);
+	f.event.preparation.isSplitTurn = true;
+	f.event.preparation.previousSummary = "## Цель\nПрежняя задача";
+	f.event.preparation.turnPrefixMessages = [message];
+	f.ctx.modelRegistry.complete = async (...args) => {
+		f.calls.push(args);
+		return f.calls.length === 2 ? f.response : { content: [{ type: "text", text: "## Original Request\nПродолжить" }] };
+	};
+	await compactedWith(f.event, f.ctx);
+	const prompts = f.calls.map(call => JSON.stringify(call[1]));
+	expect(prompts[0]).toContain("9000 символов");
+	expect(prompts[1]).toContain("6000 символов");
+	expect(prompts[1]).toContain("Прежняя сводка старше новых сообщений");
+	expect(prompts[2]?.includes("Прежняя сводка старше новых сообщений")).toBe(false);
+	expect(prompts[2]).toContain("3000 символов");
 });
 
 test("после обрыва сводка переписывается с запасом, без оборванного текста и потери расхода", async () => {
