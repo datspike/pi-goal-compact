@@ -103,6 +103,37 @@ test("обрыв хода ставит активную цель на паузу
   }
 });
 
+test("счёт отказов пороговой сводки не переносится через успех и явное возобновление", async () => {
+  const { fake, done } = setup();
+  const fail = (reason = "threshold") => fake.event("session_compact_failed", { reason, errorMessage: "insufficient-window", willRetry: false });
+  try {
+    await fake.event("session_start", { reason: "startup" });
+    await fail();
+    await fail();
+    assert.equal(fake.aborts, 0, "обычный чат не останавливаем");
+    await call(fake, "create_goal", { objective: OBJECTIVE });
+    await fail();
+    await fail("manual");
+    await fail("overflow");
+    await fake.event("session_compact_failed", { reason: "threshold", aborted: true, willRetry: false });
+    assert.equal(fake.aborts, 0, "ручная попытка, переполнение и отмена не засчитываются");
+    await fake.event("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "saved", tokensBefore: 256_000 } });
+    await fail();
+    assert.equal(fake.aborts, 0, "успешная сводка обнулила счёт");
+    await fail();
+    assert.equal(fake.aborts, 1);
+    assert.ok(fake.notices.some(item => item.text.includes("insufficient-window") && item.text.includes("/gr")));
+    assert.match(text(await call(fake, "get_goal", { view: "status" })), /paused/);
+    await fake.event("input", { source: "interactive", text: "возобнови цель" });
+    await call(fake, "resume_goal", {});
+    await fail();
+    assert.equal(fake.aborts, 1);
+    assert.match(text(await call(fake, "get_goal", { view: "status" })), /active/);
+  } finally {
+    done();
+  }
+});
+
 test("length после host compact не сбрасывает recovery через agent_end", async () => {
   const { fake, done } = setup();
   try {

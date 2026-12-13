@@ -19,8 +19,8 @@ test("разбор вывода TLC: ошибка разбора модели н
 
 test("переполнение окна проверяется своим набором прогонов и свойств", () => {
   const runs = RUNS.filter((run) => run.model === "Recovery");
-  assert.deepEqual(runs.map((run) => run.bug), ["none", "lengthResets", "lengthIsSuccess", "noPauseAfterCap", "continueWhileRecovering", "continueWhilePaused"]);
-  assert.deepEqual(runs.map((run) => run.expect), [null, "P19_LengthKeepsAttempts", "P19_LengthKeepsAttempts", "P20_RecoveryCapped", "P18_NoContinueWhileRecovering", "P21_NoContinueWhilePaused"]);
+  assert.deepEqual(runs.map((run) => run.bug), ["none", "lengthResets", "lengthIsSuccess", "noPauseAfterCap", "continueWhileRecovering", "continueWhilePaused", "growAfterFailure", "repeatAfterCap", "turnResets", "lostGoal", "doubleDelivery", "silentStop"]);
+  assert.deepEqual(runs.map((run) => run.expect), [null, "P19_LengthKeepsAttempts", "P19_LengthKeepsAttempts", "P20_RecoveryCapped", "P18_NoContinueWhileRecovering", "P21_NoContinueWhilePaused", "P23_NoGrowthAfterFailure", "P24_BoundedThreshold", "P24_BoundedThreshold", "P25_SameGoalOnce", "P25_SameGoalOnce", "P26_VisibleStop"]);
 });
 
 test("свойства продолжения и договорённости имеют намеренные поломки", () => {

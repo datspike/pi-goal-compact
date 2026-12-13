@@ -54,6 +54,8 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
   let hidden: { goalId: string; count: number } | null = null;
   let limitNoticeFor: string | null = null;
   let agentEndHandled = false;
+  // Удачный рабочий ход не означает, что предыдущая сводка сохранилась.
+  let failedThresholdGoal: string | undefined;
   const isLimitHeld = (): boolean => {
     const goal = session.getGoal();
     const limit = session.reports.getState().policy.maxHiddenContinuations ?? 0;
@@ -330,6 +332,7 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
   });
 
   pi.on("session_compact", (event, ctx) => {
+    failedThresholdGoal = undefined;
     recoveryRuntime.onSessionCompact();
     // Pi повторит прерванный запрос сам; ход после сжатия по запросу агента продолжит билет контрольной точки.
     if (!event.willRetry && !recoveryPhaseBlocksContinuation(session.recovery.phase)) wakeLater(ctx);
@@ -337,7 +340,7 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
 
   const hooks: GoalRunHooks = {
     externalRetryActive: () => externalRetry.active() || Boolean(providerRetry?.active()),
-    clearContinuation: () => { subagents.cancelWait(); providerRetry?.clear(); },
+    clearContinuation: () => { failedThresholdGoal = undefined; subagents.cancelWait(); providerRetry?.clear(); },
     invalidateExternalRetry: () => { externalRetry.invalidate(); providerRetry?.clear(); },
     ownsAbortHandling: () => Boolean(providerRetry?.enabled()) && !ownAbort(),
     cancelProviderLimitAutoResume: () => providerLimit.clear(),
@@ -349,6 +352,26 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
   return {
     cancelDeferredWakes,
     hooks,
+    /** После второго отказа останавливаем и скрытое продолжение, и следующий запрос самого Pi. */
+    thresholdFailed(ctx: ExtensionContext, failure: string): void {
+      const goal = session.getGoal();
+      if (session.runIsForeign() || goal?.status !== "active") return;
+      if (failedThresholdGoal !== goal.goalId) {
+        failedThresholdGoal = goal.goalId;
+        return;
+      }
+      const reason = say(
+        `Два отказа автосжатия подряд: ${failure}. Проверь /context status, повтори /compact и после успеха возобнови цель через /gr.`,
+        `Automatic compaction failed twice: ${failure}. Check /context status, retry /compact and resume the goal with /gr after success.`,
+      );
+      cancelDeferredWakes();
+      try {
+        session.pauseForRecovery(ctx, reason);
+        if (ctx.hasUI) ctx.ui.notify(reason, "warning");
+      } finally {
+        if (!ctx.isIdle()) ctx.abort();
+      }
+    },
     /** Разрешение цели для сверки билета при доставке: уже выданный билет ждёт только известных работающих сабагентов. */
     gate: (): GoalGate => asGate(holdReason(true)),
     execute(effect: CoreEffect, ctx: ExtensionContext): void {

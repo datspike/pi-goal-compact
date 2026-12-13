@@ -88,7 +88,7 @@ type PendingCard = Pick<CompactCardData, "kind" | "provider" | "model" | "durati
  * Сжатие без цели: режимы окна, сводки, контрольная точка с продолжением,
  * карточки и рабочая стадия (строки реестра С01–С14).
  */
-export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}): (effect: CoreEffect, ctx: ExtensionContext) => void {
+export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}): (effect: CoreEffect, ctx: ExtensionContext) => void {
 	const language = settings.summaryLanguage;
 	const say = sayFor(language);
 	const window = createWindowMode(pi, say, settings.compactCapabilities ?? []);
@@ -479,6 +479,9 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		const reason = event.reason as CompactionReason;
 		driver.dispatch({ type: "compaction_finished", reason, willRetry: event.willRetry, ok: false }, ctx);
 		if (reason !== "manual" || !manualCorrelation) external(ctx, "error", reason, event.willRetry);
+		if (reason === "threshold" && !cancelled && failure !== "context-changed") {
+			thresholdFailed(ctx, failure ?? say("причина неизвестна", "unknown error"));
+		}
 		window.updateFooter(ctx);
 	});
 	pi.on("session_shutdown", (event, ctx) => {

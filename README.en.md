@@ -100,6 +100,8 @@ If compaction fails or you cancel it, the transfer stays queued and is applied b
 
 If compaction is saved but the new model cannot be applied or the compacted context does not fit it, the transfer stops and reports why: cancel it or select the model again. Until it is resolved, turns are not sent, and every stopped turn names the reason and both commands. Smaller-window capacity is checked using an estimate of the summary, recent tail, system instructions and tools, not the provider's exact tokenizer. System instructions and the recent tail remain in the new model's input; cache transfer is not promised.
 
+If threshold compaction fails twice in a row during an active goal, the extension stops the run and pauses the goal. The pause reason includes the last failure. Check `/context status`, switch models if necessary, run `/compact`, then resume with `/gr` after success. Cancellation, manual attempts and retries within one request do not count as separate failures. A saved summary resets the count; a regular model response does not.
+
 ### Window modes
 
 - `economy` — the default: a window of at most 272 thousand tokens; Pi starts compacting at about 256 thousand.
@@ -107,7 +109,7 @@ If compaction is saved but the new model cannot be applied or the compacted cont
 - `long-chat` — up to 600 thousand for the whole conversation.
 - `off` — the model registry window without the extension's cap.
 
-Long modes require a verified window larger than `economy`. Pi’s registry or a larger exact `compactCapabilities` entry supplies the window, not the pricing tier. Long modes leave 4,096 tokens plus the model output maximum (capped at 16,000 when `outputLimitEnforced: true`) inside the summary window. For example, a 600,000 window with a 128,000 output maximum and no verified output cap gives `long-chat` a working window of 467,904 and a threshold of 451,904. The prepared request is checked again against the actual output budget. `/context status` shows the working and summary windows separately. Summaries can use the verified route capacity even in `economy`. Requests above a pricing threshold may cost more. The extension does not edit `models.json`.
+Long modes require a Pi registry entry and a verified window larger than `economy`. An exact `compactCapabilities` entry can increase the registry window. Without a registry entry it applies only to summaries. Pricing does not determine capacity. Long modes leave 4,096 tokens plus the model output maximum (capped at 16,000 when `outputLimitEnforced: true`) inside the summary window. For example, a 600,000 window with a 128,000 output maximum and no verified output cap gives `long-chat` a working window of 467,904 and a threshold of 451,904. The prepared request is checked again against the actual output budget. `/context status` shows the working and summary windows separately. Summaries can use the verified route capacity even in `economy`. Requests above a pricing threshold may cost more. The extension does not edit `models.json`.
 
 ### Append compaction for the current window
 

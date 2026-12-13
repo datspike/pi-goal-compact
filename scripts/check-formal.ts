@@ -65,6 +65,12 @@ export const RUNS: readonly Run[] = [
   { model: "Recovery", bug: "noPauseAfterCap", expect: "P20_RecoveryCapped", meaning: "после лимита попыток паузы нет" },
   { model: "Recovery", bug: "continueWhileRecovering", expect: "P18_NoContinueWhileRecovering", meaning: "скрытое продолжение во время восстановления" },
   { model: "Recovery", bug: "continueWhilePaused", expect: "P21_NoContinueWhilePaused", meaning: "реплика владельца снимает паузу цели без возобновления" },
+  { model: "Recovery", bug: "growAfterFailure", expect: "P23_NoGrowthAfterFailure", meaning: "после остановки уходит ещё один рабочий запрос" },
+  { model: "Recovery", bug: "repeatAfterCap", expect: "P24_BoundedThreshold", meaning: "неудачная сводка повторяется сверх предела" },
+  { model: "Recovery", bug: "turnResets", expect: "P24_BoundedThreshold", meaning: "рабочий ответ обнуляет отказы порогового сжатия" },
+  { model: "Recovery", bug: "lostGoal", expect: "P25_SameGoalOnce", meaning: "после сохранения продолжена другая цель" },
+  { model: "Recovery", bug: "doubleDelivery", expect: "P25_SameGoalOnce", meaning: "Pi и расширение оба продолжают ход" },
+  { model: "Recovery", bug: "silentStop", expect: "P26_VisibleStop", meaning: "остановка не объяснена владельцу" },
 ];
 
 function sha256(path: string): string {

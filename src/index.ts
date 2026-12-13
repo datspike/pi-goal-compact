@@ -27,7 +27,7 @@ export function compose(pi: ExtensionAPI, retryConfig: ProviderRetryConfig = loa
 	let gate = (): GoalGate => "absent";
 	const tickets = registerTickets(pi, driver, () => gate());
 	let cancelDeferredWakes = (): void => {};
-	const compaction = registerCompaction(pi, settings, driver, tickets, () => gate(), () => cancelDeferredWakes());
+	const compaction = registerCompaction(pi, settings, driver, tickets, (ctx, reason) => continuation.thresholdFailed(ctx, reason), () => gate(), () => cancelDeferredWakes());
 	const continuation = registerGoalContinuation(pi, goal, driver, tickets, retryConfig);
 	gate = continuation.gate;
 	cancelDeferredWakes = continuation.cancelDeferredWakes;

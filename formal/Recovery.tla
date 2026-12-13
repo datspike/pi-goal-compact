@@ -61,8 +61,61 @@ Continue ==
               ELSE IF status = "paused" THEN "continued-while-paused" ELSE bad
     /\ UNCHANGED <<attempts, physical, status>>
 
-Next == Overflow \/ LengthOverflow \/ LengthTurn \/ SuccessTurn \/ OwnerInput \/ Resume \/ Continue
-Spec == Init /\ [][Next]_vars
+(* Отдельный путь: порог сработал до очередного запроса, ещё без overflow.
+   Считаем окончательные отказы сводки, а не сетевые попытки внутри неё. *)
+VARIABLES failures, seen, stage, wakeups, original, notified
+thresholdVars == <<failures, seen, stage, wakeups, original, notified>>
+Ready == /\ failures = 0 /\ seen = 0 /\ stage = "ready" /\ wakeups = 0
+         /\ original = TRUE /\ notified = FALSE
+
+StartCompact ==
+    /\ stage = "ready"
+    /\ stage' = "pending"
+    /\ UNCHANGED <<failures, seen, wakeups, original, notified>>
+
+Failed ==
+    /\ stage = "pending" /\ seen < Bound
+    /\ seen' = seen + 1
+    /\ failures' = failures + 1
+    /\ IF failures' > MaxAttempts /\ Bug # "repeatAfterCap"
+       THEN /\ stage' = "stopped" /\ notified' = (Bug # "silentStop")
+       ELSE /\ stage' = "retry" /\ notified' = FALSE
+    /\ UNCHANGED <<wakeups, original>>
+
+(* Успешный рабочий шаг, в том числе toolUse, не является успешной сводкой. *)
+NextRequest ==
+    /\ stage = "retry" \/ (stage = "stopped" /\ Bug = "growAfterFailure")
+    /\ stage' = "ready"
+    /\ failures' = IF Bug = "turnResets" THEN 0 ELSE failures
+    /\ UNCHANGED <<seen, wakeups, original, notified>>
+
+Saved ==
+    /\ stage = "pending" /\ stage' = "saved"
+    /\ original' = (Bug # "lostGoal")
+    /\ UNCHANGED <<failures, seen, wakeups, notified>>
+
+Deliver ==
+    /\ stage = "saved" \/ (stage = "delivered" /\ Bug = "doubleDelivery" /\ wakeups = 1)
+    /\ stage' = "delivered" /\ wakeups' = wakeups + 1
+    /\ UNCHANGED <<failures, seen, original, notified>>
+
+(* После остановки новый эпизод открывается только явным возобновлением. *)
+Restart == /\ stage \in {"stopped", "delivered"}
+           /\ failures' = 0 /\ seen' = 0 /\ stage' = "ready" /\ wakeups' = 0
+           /\ original' = TRUE /\ notified' = FALSE
+ThresholdStep == StartCompact \/ Failed \/ NextRequest \/ Saved \/ Deliver \/ Restart
+(* Эпизоды проверяются из общего начала: не приписываем пороговый отказ
+   счётчику переполнений и не выдаём первый за закрытие второго. *)
+Next == \/ /\ Ready /\ UNCHANGED thresholdVars
+           /\ (Overflow \/ LengthOverflow \/ LengthTurn \/ SuccessTurn \/ OwnerInput \/ Resume \/ Continue)
+        \/ /\ Init /\ UNCHANGED vars /\ ThresholdStep
+Spec == (Init /\ Ready) /\ [][Next]_<<vars, thresholdVars>>
+
+P23_NoGrowthAfterFailure == notified => stage = "stopped"
+(* seen считает фактические отказы независимо от счётчика расширения. *)
+P24_BoundedThreshold == seen <= MaxAttempts \/ stage = "stopped" \/ notified
+P25_SameGoalOnce == original /\ wakeups <= 1
+P26_VisibleStop == stage = "stopped" => notified
 
 (* Скрытое продолжение не появляется, пока эпизод переполнения открыт. *)
 P18_NoContinueWhileRecovering == bad # "continued-while-recovering"

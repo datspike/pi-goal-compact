@@ -37,6 +37,7 @@ async function withSession(
   contextWindow: number,
   script: (step: number) => Reply,
   run: (fixture: { session: Awaited<ReturnType<typeof createAgentSession>>["session"]; entries: () => readonly unknown[]; api: ExtensionAPI; requests: number[] }) => Promise<void>,
+  threshold = false,
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), `recovery-${name}-`));
   const provider = `${name}-probe`;
@@ -49,7 +50,11 @@ async function withSession(
     baseUrl: "http://127.0.0.1:1",
     apiKey: "offline",
     models,
-    streamSimple(model: { api: string; provider: string; id: string; contextWindow?: number }) {
+    streamSimple(model: { api: string; provider: string; id: string; contextWindow?: number }, context: unknown) {
+      if (threshold && JSON.stringify(context).includes("context summarization assistant")) {
+        return response({ role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+          stopReason: "stop", usage: usageOf(10, 1), content: [{ type: "text", text: "Без обязательных разделов" }] });
+      }
       requests.push(model.contextWindow ?? 0);
       const planned = script(++step);
       const base = { role: "assistant" as const, api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
@@ -66,7 +71,7 @@ async function withSession(
   const manager = SessionManager.create(cwd, join(cwd, "sessions"));
   const declared = { provider, api: provider, baseUrl: "http://127.0.0.1:1", id: "big", name: "big", reasoning: false, input: ["text" as const], cost: FREE_COST, contextWindow, maxTokens: 4096 };
   const { session } = await createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime: runtime, model: declared, resourceLoader: loader, sessionManager: manager, noTools: "builtin",
-    settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }) });
+    settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: threshold, keepRecentTokens: 100 } }) });
   const close = async () => {
     await new Promise(resolve => setTimeout(resolve, 10));
     session.dispose();
@@ -94,6 +99,27 @@ test("настоящий SDK возвращает окно режима посл
     assert.deepEqual(requests, [272_000, 272_000], "запрос снова идёт в окне режима");
     assert.equal(session.model?.contextWindow, 272_000, "окно режима восстановлено");
   });
+});
+
+for (const toolTurn of [false, true]) test(`два отказа сжатия по порогу останавливают цель после ${toolTurn ? "инструмента" : "ответа"} до следующего запроса`, { timeout: 30_000 }, async () => {
+  await withSession("threshold", 272_000, step => {
+    if (step === 1) return { role: "assistant", stopReason: "toolUse", usage: usageOf(100, 20),
+      content: [{ type: "toolCall", id: "call-goal", name: "create_goal", arguments: { objective: "Проверить отказ сжатия.", agreement: AGREEMENT, self_decided: [] } }] };
+    if (step > 3) return { role: "assistant", stopReason: "error", errorMessage: "Unexpected extra request", content: [], usage: usageOf(0, 0) };
+    if (toolTurn) return { role: "assistant", stopReason: "toolUse", usage: usageOf(256_500, 5),
+      content: [{ type: "toolCall", id: `check-${step}`, name: "get_goal", arguments: { view: "status" } }] };
+    return { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Продолжаю проверку." }], usage: usageOf(256_500, 5) };
+  }, async ({ session, requests, entries }) => {
+    await session.prompt("Поставь цель и начни проверку.");
+    await session.waitForIdle();
+    const rows = entries() as Array<{ customType?: string; data?: { reason?: string; goal?: { status: string; pause?: { reason: string } } } }>;
+    const failures = rows.filter(row => row.customType === "goal-compact-standard").map(row => row.data?.reason);
+    assert.deepEqual(failures, ["invalid-response", "invalid-response"]);
+    assert.equal(requests.length, 3, "нет рабочего запроса после второго отказа");
+    const goal = rows.findLast(row => row.customType === "goal-compact-goal" && row.data?.goal)?.data?.goal;
+    assert.equal(goal?.status, "paused");
+    assert.match(goal?.pause?.reason ?? "", /invalid-response/);
+  }, true);
 });
 
 test("настоящий SDK останавливает цель после переполнения и обрыва по length", { timeout: 30_000 }, async () => {
