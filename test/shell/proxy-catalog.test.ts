@@ -31,6 +31,19 @@ test("одна загрузка: окно сводки и длинный реж�
 	assert.match(manual.explanation(ctx), /ручная/);
 });
 
+test("полное имя GPT без суффикса допустимо, один лишь slug шаблона не подтверждает окно", async () => {
+	for (const [id, display_name] of [["gpt-5.5", "GPT-5.5"], ["gpt-5", "GPT 5"], ["gpt-5", "GPT 5.0"], ["gpt-5.0", "GPT 5.0"]] as const) {
+		const model = { ...route, id };
+		const card = { ...row, slug: id, display_name };
+		const catalog = proxyCatalog(async () => ({ models: [card] }));
+		await catalog.start([model]);
+		assert.equal(catalog.lookup(model, model).window, 872000, id);
+		const fallback = proxyCatalog(async () => ({ models: [{ ...card, model_messages: { token_budget: {} } }] }));
+		await fallback.start([model]);
+		assert.equal(fallback.lookup(model, model).reason, "ambiguous");
+	}
+});
+
 test("обычная заготовка, псевдоним, неоднозначность и неверные числа не расширяют окно", async () => {
 	for (const models of [[], [row, row], [row, { slug: row.slug }], [{ ...row, model_messages: {} }],
 		[{ ...row, display_name: "Other" }], [{ ...row, supported_in_api: false }],

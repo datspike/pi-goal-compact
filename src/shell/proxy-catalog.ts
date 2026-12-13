@@ -14,8 +14,9 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
 /** У CLIProxyAPI общая заготовка тоже получает slug, но не полный блок бюджета Codex. */
 function limits(row: Record<string, unknown>): Limits | null {
 	const { slug, display_name, model_messages, context_window: normal, max_context_window: maximum, max_tokens: output } = row;
-	if (typeof slug !== "string" || !/^gpt-\d+(?:\.\d+)?-[a-z0-9-]+$/.test(slug) ||
-		typeof display_name !== "string" || display_name.toLowerCase().replaceAll(" ", "-").replace(/^(gpt-\d+)\.0-/, "$1-") !== slug ||
+	const name = typeof display_name === "string" ? display_name.toLowerCase().replaceAll(" ", "-") : "";
+	if (typeof slug !== "string" || !/^gpt-\d+(?:\.\d+)?(?:-[a-z0-9]+)*$/.test(slug) ||
+		(name !== slug && name.replace(/^(gpt-\d+)\.0(?=-|$)/, "$1") !== slug) ||
 		row.supported_in_api !== true || row.visibility !== "list" ||
 		!record(model_messages) || !record(model_messages.token_budget) ||
 		!positive(model_messages.token_budget.auto_compact_fallback_buffer_tokens)) return null;
