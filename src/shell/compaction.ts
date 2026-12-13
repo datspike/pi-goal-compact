@@ -28,6 +28,7 @@ import type { Tickets } from "./tickets.js";
 import { say, sayFor } from "../language.js";
 import { notice } from "./notice.js";
 import { createWindowMode } from "./window-mode.js";
+import { proxyCatalog } from "./proxy-catalog.js";
 
 const workingStandard = (): string => say("Compact: стандартная сводка", "Compact: standard summary");
 const workingAppend = (): string => say("Compact: append по кэшу последнего запроса", "Compact: append on the last request cache");
@@ -91,7 +92,7 @@ type PendingCard = Pick<CompactCardData, "kind" | "provider" | "model" | "durati
 export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}): (effect: CoreEffect, ctx: ExtensionContext) => void {
 	const language = settings.summaryLanguage;
 	const say = sayFor(language);
-	const window = createWindowMode(pi, say, settings.compactCapabilities ?? []);
+	const window = createWindowMode(pi, say, settings.compactCapabilities ?? [], settings.localProxyCatalog ? proxyCatalog() : undefined);
 	const transfer = registerModelTransfer(pi, driver, gate);
 	const stage = createRequestStage();
 	// Принятая попытка: по ней видно попадание в кэш, потому что префикс у неё уже совпал с прежним запросом.
@@ -323,7 +324,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 			} else if (command !== "status") await window.select(ctx, command as ContextMode);
 			const policy = window.policy(ctx);
 			const appendState = appendAllowed ? (appendEnabled ? "on" : "off") : "forbidden";
-			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}`);
+			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}${window.explanation(ctx)}`);
 			if (appendAllowed && appendEnabled) notice(ctx, say("Append включён на это окно до /new; при отказе будет обычная сводка с причиной.", "Append is on for this window until /new; on refusal a standard summary runs and names the reason."));
 			window.updateFooter(ctx);
 		},

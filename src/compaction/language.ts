@@ -7,7 +7,7 @@ import { validateCompactCapabilityOverrides, type CompactCapabilityOverride } fr
 import type { Language } from "../language.js";
 
 export type SummaryLanguage = Language;
-export type SummarySettings = { summaryLanguage: SummaryLanguage; appendCompaction: boolean; compactCapabilities?: CompactCapabilityOverride[] };
+export type SummarySettings = { summaryLanguage: SummaryLanguage; appendCompaction: boolean; localProxyCatalog?: boolean; compactCapabilities?: CompactCapabilityOverride[] };
 
 /** Reads and validates the session's global summary preferences once at extension load. */
 export function loadSummarySettings(agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent")): SummarySettings {
@@ -30,9 +30,10 @@ export function loadSummarySettings(agentDir = process.env.PI_CODING_AGENT_DIR |
 	const { [key]: language = "ru", appendCompaction = true } = record;
 	if (language !== "ru" && language !== "en") throw new Error(`contextCompaction.${key} must be ru or en`);
 	if (typeof appendCompaction !== "boolean") throw new Error("contextCompaction.appendCompaction must be a boolean");
-	if (!("compactCapabilities" in config)) return { summaryLanguage: language, appendCompaction };
+	const settingsBase = { summaryLanguage: language, appendCompaction, ...(record.localProxyCatalog === true ? { localProxyCatalog: true } : {}) } as const;
+	if (!("compactCapabilities" in config)) return settingsBase;
 	const compactCapabilities = validateCompactCapabilityOverrides((config as Record<string, unknown>).compactCapabilities);
-	return { summaryLanguage: language, appendCompaction, compactCapabilities };
+	return { ...settingsBase, compactCapabilities };
 }
 
 /** Retains the original language-only API for callers. */

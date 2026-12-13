@@ -4,9 +4,11 @@ import { COMPACTION_RESERVE, formatFooter, resolvePolicy, type ContextMode } fro
 import { appendMode, restoreMode } from "../compaction/session-mode.js";
 import { STATUS_KEY, withCurrentRecordNames } from "../records.js";
 import type { Say } from "../language.js";
+import type { proxyCatalog } from "./proxy-catalog.js";
 import { notice } from "./notice.js";
 
 export interface WindowMode {
+	readonly explanation: (ctx: ExtensionContext) => string;
 	readonly mode: () => ContextMode;
 	readonly policy: (ctx: ExtensionContext) => ReturnType<typeof resolvePolicy>;
 	readonly capability: (ctx: ExtensionContext) => ReturnType<typeof resolveCompactCapability>;
@@ -24,7 +26,7 @@ export interface WindowMode {
  * Окно меняется только у текущей модели и только в пределах её объявленных
  * возможностей; режим хранится в журнале сессии.
  */
-export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly CompactCapabilityOverride[]): WindowMode {
+export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly CompactCapabilityOverride[], catalog?: ReturnType<typeof proxyCatalog>): WindowMode {
 	let mode: ContextMode = "economy";
 	let useActualWindowFallback = false;
 	let internalModelTransition = false;
@@ -34,9 +36,18 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 	// Для рабочего окна и сводки используем один и тот же маршрут. Временное
 	// окно модели и цена токена не подтверждают её вместимость.
 	const declared = (ctx: ExtensionContext) => ctx.model && ctx.modelRegistry.find(ctx.model.provider, ctx.model.id)?.contextWindow;
-	const capability = (ctx: ExtensionContext) => ctx.model
-		? resolveCompactCapability(ctx.model, declared(ctx), overrides)
-		: { window: 0, source: "unsupported" as const, outputLimitEnforced: false };
+	const service = (ctx: ExtensionContext) => {
+		const model = ctx.model;
+		const registered = model && ctx.modelRegistry.find(model.provider, model.id);
+		const manual = model && overrides.some(o => o.provider === model.provider && o.model === model.id && o.baseUrl === model.baseUrl);
+		const base = model ? resolveCompactCapability(model, registered?.contextWindow, overrides)
+			: { window: 0, source: "unsupported", outputLimitEnforced: false };
+		if (!catalog || !model || manual) return { capability: base, reason: manual ? "manual" : "" };
+		const result = catalog.lookup(model, registered);
+		return { reason: result.reason, capability: result.window
+			? { window: result.window, source: result.reason, outputLimitEnforced: false } : base };
+	};
+	const capability = (ctx: ExtensionContext) => service(ctx).capability;
 	const resolved = (ctx: ExtensionContext) => {
 		const route = capability(ctx);
 		// Pi запускает сжатие по contextWindow модели, не по цифре в статусе.
@@ -128,12 +139,29 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 
 	return {
 		mode: () => mode,
+		explanation(ctx) {
+			if (!catalog) return "";
+			const { reason } = service(ctx);
+			const messages: Record<string, string> = {
+				manual: say("ручная настройка", "manual override"),
+				CLIProxyAPI: "CLIProxyAPI",
+				pending: say("Pi: каталог загружается", "Pi: catalog loading"),
+				unavailable: say("Pi: каталог недоступен", "Pi: catalog unavailable"),
+				missing: say("Pi: модели нет в каталоге", "Pi: model not listed"),
+				ambiguous: say("Pi: нет однозначной карточки", "Pi: ambiguous catalog entry"),
+				"limits-mismatch": say("Pi: лимиты не совпали", "Pi: limits differ"),
+				"route-mismatch": say("Pi: маршрут не совпал", "Pi: route mismatch"),
+			};
+			return messages[reason] ? "; " + messages[reason] : "";
+		},
 		policy,
 		capability,
 		isInternalTransition: () => internalModelTransition,
 		updateFooter,
 		async restore(ctx) {
 			mode = restoreMode(withCurrentRecordNames(ctx.sessionManager.getEntries()));
+			const ready = catalog?.start(ctx.modelRegistry.getAll());
+			if (ready && (mode === "long-once" || mode === "long-chat")) await ready;
 			await ensureWindow(ctx);
 			updateFooter(ctx);
 		},

@@ -127,12 +127,15 @@ Language and the compaction window are set in Pi's `settings.json`:
 {
   "contextCompaction": {
     "language": "en",
+    "localProxyCatalog": false,
     "compactCapabilities": []
   }
 }
 ```
 
 - `language` — `ru` (the default) or `en`: the language of goal prompts, summaries and notifications. The older `summaryLanguage` key is also read.
+- `localProxyCatalog: true` opts into one background GET to `http://127.0.0.1:8317/v1/models?client_version=` per extension load when Pi lists a local OpenAI Responses route. Enable only if `OPENAI_API_KEY` is the key for this local proxy. No redirects, generation or session content. Use `/reload` to refresh.
+- `/context status` shows the summary window and its source. Manual entries win. Only an unambiguous Codex entry with a matching slug, display name, full budget metadata, normal window and output limit matching Pi can supply `max_context_window`. This is a declaration, not a measured limit. While loading, on failure or mismatch, Pi limits apply. Direct Codex is separate.
 - `compactCapabilities` — verified windows matched by exact `provider`, `model`, and `baseUrl`. Supply `contextWindow` and evidence in `source`. For summaries this entry replaces the registry window. By default the full model output maximum is reserved; set `outputLimitEnforced: true` to reserve only the requested limit when the route actually enforces it.
 - `appendCompaction` permits append but does not enable it: `false` and `true` both leave the mode off until the owner turns it on in the window with `/context append on`. This extension does not change the working installation or its settings.
 
