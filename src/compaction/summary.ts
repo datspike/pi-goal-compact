@@ -1,5 +1,6 @@
+import { COMPACTION_RESERVE } from "./policy.js";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { MAX_COMPACT_PAYLOAD_CHARS, calculateCompactBudget, type CompactCapability } from "./compact-budget.js";
+import { COMPACT_WINDOW_MARGIN, MAX_COMPACT_PAYLOAD_CHARS, calculateCompactBudget, type CompactCapability } from "./compact-budget.js";
 import type { Api, AssistantMessage, Model, ModelsApiStreamOptions, TextContent, Usage } from "@earendil-works/pi-ai";
 import { language, type Language } from "../language.js";
 import { carryFileHints, collectFileLists, formatFileHints, withoutFileTracking, withoutMessageFileTracking, type AgentMessage } from "./file-hints.js";
@@ -340,7 +341,7 @@ export type CompactionSummaryResult = {
 
 class SummaryFailure extends Error {
     /** Причина отказа провайдера или расчёт локального ограничения без текста запроса. */
-    constructor(readonly reason: CompactionFailureReason, readonly detail?: string) {
+    constructor(readonly reason: CompactionFailureReason, readonly detail?: string, readonly usage?: Usage) {
         super(reason);
         this.name = "SummaryFailure";
     }
@@ -379,6 +380,7 @@ type CompactionRequestGuard = {
     capability?: CompactCapability;
     model: Model<Api>;
     signal: AbortSignal;
+    rewriteLimit?: number;
     validate: () => void;
     transport?: SummaryTransport;
     retryDelaysMs?: readonly number[];
@@ -572,25 +574,41 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * Запрос сводки с повтором после сбоя запроса: один сетевой сбой не должен стоить владельцу всего сжатия.
- * Повторяется только `request-failed`; перед каждым повтором сжатие заново проверяется на актуальность.
+ * Один из тех же повторов можно потратить на более короткую сводку. Обрыв не продолжаем:
+ * начало могло занять весь ответ до того, как модель дошла до незавершённых задач.
  */
 async function completeSummary(ctx: ExtensionContext, prompt: string, maxTokens: number, signal: AbortSignal, guard?: CompactionRequestGuard): Promise<SummaryResponse> {
     const delays = guard?.retryDelaysMs ?? [];
+    let rewritten = false;
+    let spent: Usage | undefined;
     for (let attempt = 0; ; attempt++) {
         try {
-            return await requestSummary(ctx, prompt, maxTokens, signal, guard);
+            const result = await requestSummary(ctx, prompt, maxTokens, signal, guard, rewritten);
+            return spent ? { ...result, usage: combineUsage(spent, result.usage) } : result;
         }
         catch (error) {
             const delay = delays[attempt];
-            if (!guard || delay === undefined || !(error instanceof SummaryFailure) || error.reason !== "request-failed") throw error;
-            guard.onRetry?.(attempt + 1, delays.length, error.detail);
+            if (!guard || delay === undefined || !(error instanceof SummaryFailure)) throw error;
+            let detail = error.detail;
+            if (error.reason === "truncated" && !rewritten) {
+                rewritten = true;
+                spent = error.usage;
+                maxTokens = Math.max(maxTokens, guard.rewriteLimit ?? maxTokens);
+                const ru = language() === "ru";
+                const target = Math.max(1, Math.floor(maxTokens / 2));
+                prompt += "\n\n" + (ru
+                    ? `Сводка не поместилась. Напиши её заново примерно вдвое короче (ориентир — ${target} токенов). Объедини повторы и сведи завершённые действия к результатам. Сохрани структуру, решения с причинами, ограничения и всё необходимое для продолжения.`
+                    : `The summary did not fit. Rewrite it at about half the length (aim for ${target} tokens). Merge repetitions and reduce completed steps to outcomes. Keep the structure, decisions and reasons, constraints and everything needed to resume.`);
+                detail = ru ? "достигнут лимит ответа, запрашиваю более короткую сводку" : "output limit reached, requesting a shorter summary";
+            } else if (error.reason !== "request-failed") throw error;
+            guard.onRetry?.(attempt + 1, delays.length, detail);
             await pause(delay, signal);
             guard.validate();
         }
     }
 }
 
-async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: number, signal: AbortSignal, guard?: CompactionRequestGuard): Promise<SummaryResponse> {
+async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: number, signal: AbortSignal, guard?: CompactionRequestGuard, rewritten = false): Promise<SummaryResponse> {
     const model = guard?.model ?? ctx.model;
     if (!model)
         throw new Error("No model selected");
@@ -600,6 +618,10 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
     maxTokens = Math.min(maxTokens, guard?.transport?.outputTokens?.(prompt, maxTokens) ?? maxTokens);
     if (guard?.capability) {
         inputTokens = guard.transport ? guard.transport.inputTokens(prompt) : estimateTokens({ role: "user", content: `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`, timestamp: 0 });
+        if (rewritten && guard.capability.outputLimitEnforced) {
+            const available = guard.capability.window - inputTokens - COMPACT_WINDOW_MARGIN;
+            if (available > 0) maxTokens = Math.min(maxTokens, available);
+        }
         const budget = calculateCompactBudget({ capability: guard.capability, inputTokens, taskTokens: 0, requestedOutputTokens: maxTokens, modelMaxTokens: model.maxTokens });
         if (!budget.allowed)
             throw new SummaryFailure(budget.reason!, budget.reason === "insufficient-window"
@@ -665,7 +687,7 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
     }
     if (response?.stopReason === "length") {
         if (guard)
-            throw new SummaryFailure("truncated", `requestedOutput=${maxTokens}, output=${response.usage?.output ?? "?"}, input=${response.usage?.input ?? "?"}, cacheRead=${response.usage?.cacheRead ?? "?"}`);
+            throw new SummaryFailure("truncated", `requestedOutput=${maxTokens}, output=${response.usage?.output ?? "?"}, input=${response.usage?.input ?? "?"}, cacheRead=${response.usage?.cacheRead ?? "?"}`, response.usage);
         throw new Error("Summary was cut by the output limit");
     }
     if (!Array.isArray(response?.content)) {
@@ -722,6 +744,8 @@ export async function summarizeCompaction(event: SessionBeforeCompactEvent, ctx:
             ? `${text.focus}\n\n${text.extraCompaction}\n${event.customInstructions}`
             : text.focus;
         const serviceMaxTokens = serviceModel.maxTokens;
+        // Не занимаем больше, чем зарезервировано при выборе порога сжатия.
+        guard.rewriteLimit = Math.min(preparation.settings.reserveTokens, COMPACTION_RESERVE, serviceMaxTokens);
         const maxTokens = Math.min(Math.floor(preparation.settings.reserveTokens * 0.8), serviceMaxTokens > 0 ? serviceMaxTokens : Number.POSITIVE_INFINITY);
         let summary: string;
         let usage: Usage | undefined;

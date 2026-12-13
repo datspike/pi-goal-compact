@@ -484,6 +484,56 @@ for (const kind of ["small", "oversized", "swallowed-error", "late-route"] as co
 	else { expect(result).toEqual({ cancel: true }); expect(sent).toBe(0); expect(reasons).toEqual([kind === "late-route" ? "context-changed" : "request-too-large"]); }
 });
 
+test("после обрыва сводка переписывается с запасом, без оборванного текста и потери расхода", async () => {
+	const f = guardedFixture();
+	f.event.preparation.settings.reserveTokens = 16_384;
+	f.event.preparation.previousSummary = "Прежняя сводка";
+	f.event.preparation.messagesToSummarize = [userMessage("Продолжить")];
+	f.activeModel.maxTokens = 32_768;
+	f.ctx.modelRegistry.complete = async (...args) => {
+		f.calls.push(args);
+		return f.calls.length === 1 ? { stopReason: "length", content: [{ type: "text", text: "ОБРЫВ" }], usage: { output: 13_107 } } : f.response;
+	};
+	const result = await compactedWith(f.event, f.ctx, { retryDelaysMs: [0, 0] });
+	expect(f.calls.map(call => call[2]?.maxTokens)).toEqual([13_107, 16_000]);
+	const retry = JSON.stringify(f.calls[1]?.[1]);
+	expect(retry).toContain("Прежняя сводка");
+	expect(retry).toContain("вдвое короче");
+	expect(retry.includes("ОБРЫВ")).toBe(false);
+	expect(result.usage?.output).toBe(13_110);
+	expect(result.summary.includes("ОБРЫВ")).toBe(false);
+});
+
+test("повтор укладывается в остаток окна и не отправляется после отмены", async () => {
+	const f = guardedFixture();
+	const cut = { stopReason: "length", content: [] };
+	f.ctx.modelRegistry.complete = async (...args) => {
+		f.calls.push(args);
+		return f.calls.length === 1 ? cut : f.response;
+	};
+	const capability = { window: 12_000, source: "fixture", outputLimitEnforced: true };
+	expect(await compactWith(f.event, f.ctx, { capability, retryDelaysMs: [0] })).toHaveProperty("compaction");
+	const limit = f.calls[1]?.[2]?.maxTokens ?? 0;
+	expect(limit > 0 && limit < capability.window - 4096).toBe(true);
+
+	const cancelled = guardedFixture();
+	cancelled.response = cut;
+	const failures: string[] = [];
+	await compactWith(cancelled.event, cancelled.ctx, { retryDelaysMs: [0], onRetry: () => cancelled.controller.abort(), onFailure: reason => failures.push(reason) });
+	expect(cancelled.calls).toHaveLength(1);
+	expect(failures).toEqual(["aborted"]);
+});
+
+test("дважды оборванная сводка не сохраняется и не запускает третий запрос", async () => {
+	const f = guardedFixture();
+	f.activeModel.maxTokens = 1024;
+	f.response = { stopReason: "length", content: [{ type: "text", text: "## Goal\\nОбрыв" }] };
+	const failures: string[] = [];
+	expect(await compactWith(f.event, f.ctx, { retryDelaysMs: [0, 0], onFailure: reason => failures.push(reason) })).toEqual({ cancel: true });
+	expect(f.calls.map(call => call[2]?.maxTokens)).toEqual([1024, 1024]);
+	expect(failures).toEqual(["truncated"]);
+});
+
 test("сбой запроса сводки повторяется, а его причина доходит до владельца", async () => {
 	const recovered = guardedFixture();
 	const ok = recovered.response;

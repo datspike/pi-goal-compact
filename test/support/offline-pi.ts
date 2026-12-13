@@ -20,6 +20,7 @@ export const PROBE_DONE = "PROBE_DONE";
 export type ProbeScript = {
   calls: Record<number, [tool: string, args: Record<string, unknown>]>;
   summaryText?: string;
+  truncateFirstSummary?: boolean;
   /** Ходы, после которых окно почти заполнено и Pi сжимает его по порогу. */
   heavySteps: number[];
   /** Последний ход отвечает текстом `PROBE_DONE`; ход сверх него — ошибка стенда. */
@@ -60,6 +61,7 @@ export default function(pi) {
   pi.registerCommand("probe-reload", { description: "Reload isolated probe", handler: async (_args, ctx) => { await ctx.reload(); } });
   if (!skip) { ${extensions.map((_, index) => `extension${index}(pi);`).join(" ")} }
   let step = 0;
+  let truncate = script.truncateFirstSummary;
   pi.on("session_start", (_event, ctx) => {
     step = Math.max(0, ...ctx.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === "probe-step").map(e => e.data.step));
   });
@@ -76,6 +78,10 @@ export default function(pi) {
       // Ход может быть разрезан сжатием, поэтому сводка годится и для истории («Цель»), и для начала хода («Исходный запрос»).
       if (window.includes("context summarization assistant") || window.includes("Это служебная задача сжатия") || window.includes("This is a summarization task")) {
         log("summary");
+        if (truncate) {
+          truncate = false;
+          return reply({ ...base, stopReason: "length", content: [{ type: "text", text: "## Цель\\nPARTIAL_ONLY" }], usage: usage(100) });
+        }
         return reply({ ...base, stopReason: "stop", content: [{ type: "text", text: script.summaryText ?? "## Цель\\nДовести проверку до закрытия цели.\\n\\n## Исходный запрос\\nПродолжить проверку." }], usage: usage(100) });
       }
       step++;

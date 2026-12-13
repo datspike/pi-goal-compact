@@ -26,6 +26,20 @@ const script: ProbeScript = {
   lastStep: 10,
 };
 
+test("после обрыва автосводки цель продолжается в той же сессии без паузы", { timeout: 30_000 }, async () => {
+  await withProbe({ ...script, truncateFirstSummary: true }, async (start, requests) => {
+    const rows = await start("rewrite");
+    const log = requests("rewrite");
+    const summaries = log.filter(r => r.kind === "summary");
+    assert.ok(summaries[1]?.window.includes("вдвое короче"));
+    assert.equal(rows.filter(row => row.type === "compaction").length, 1);
+    assert.ok(!JSON.stringify(rows).includes("PARTIAL_ONLY"));
+    assert.ok(!rows.some(row => row.data?.goal?.status === "paused"));
+    assert.ok(rows.some(row => row.data?.goal?.status === "complete"));
+    assert.equal(log.filter(r => r.kind === "turn" && r.step === 7).length, 1);
+  });
+});
+
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 test("Б3: окно после сжатия с целью — сводка без «Цели», одна договорённость, без служебных продолжений", { timeout: 60_000 }, async () => {
