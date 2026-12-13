@@ -9,6 +9,7 @@ export interface ModelIdentity {
 
 export interface PolicyOptions {
 	sessionOverrideWindow?: number;
+	compactInputLimit?: number;
 }
 
 export interface ContextPolicy {
@@ -42,7 +43,7 @@ export function resolvePolicy(
 	const actualWindow = validWindow(model?.contextWindow) ?? 0;
 	const sessionOverrideWindow = validWindow(options.sessionOverrideWindow);
 	const useSessionOverride = (mode === "long-once" || mode === "long-chat") && registryWindow !== undefined && sessionOverrideWindow !== undefined && sessionOverrideWindow > registryWindow;
-	const longCapabilityWindow = registryWindow === undefined ? undefined : Math.max(registryWindow, sessionOverrideWindow ?? 0);
+	const longCapabilityWindow = registryWindow === undefined ? undefined : Math.min(Math.max(registryWindow, sessionOverrideWindow ?? 0), options.compactInputLimit ?? Infinity);
 	const source: PolicySource = registryWindow === undefined ? "fallback" : useSessionOverride ? "session-override" : "exact-registry";
 	const baseWindow = registryWindow ?? actualWindow;
 	const economyWindow = registryWindow === undefined ? actualWindow : Math.min(ECONOMY_WINDOW, registryWindow);

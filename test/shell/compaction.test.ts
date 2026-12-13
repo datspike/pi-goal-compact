@@ -324,7 +324,7 @@ describe("режимы окна", () => {
     expect(runtime.ctx.model.contextWindow).toBe(372_000);
     expect(runtime.thinkingLevel).toBe("max");
     await runtime.command("long-chat");
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
+    expect(runtime.ctx.model.contextWindow).toBe(467_904);
     await runtime.command("off");
     expect(runtime.ctx.model.contextWindow).toBe(600_000);
     await runtime.command("economy");
@@ -341,10 +341,11 @@ describe("режимы окна", () => {
   for (const [registryContextWindow, registryTiers] of [[500_000, [{ inputTokensAbove: 272_000 }]], [1_000_000, []]] as const) {
     test(`длинное окно не зависит от цены: ${registryContextWindow}`, async () => {
       const runtime = fakePi({ registryContextWindow, registryTiers: [...registryTiers] });
+      runtime.ctx.model.maxTokens = registryContextWindow === 500_000 ? 16_384 : 384_000;
       await runtime.command("long-once");
       expect(runtime.ctx.model.contextWindow).toBe(372_000);
       await runtime.command("long-chat");
-      expect(runtime.ctx.model.contextWindow).toBe(Math.min(registryContextWindow, 600_000));
+      expect(runtime.ctx.model.contextWindow).toBe(registryContextWindow === 500_000 ? 479_520 : 600_000);
     });
   }
 
@@ -371,11 +372,27 @@ describe("режимы окна", () => {
     expect(runtime.entries.some((entry) => entry.type === "goal-compact-mode" && modeOf(entry.data) === "economy")).toBe(true);
   });
 
+  test("long-chat у порога оставляет место для сводки и полного ответа модели", async () => {
+    const runtime = fakePi({ registryContextWindow: 272_000, registryTiers: [], modelProvider: "custom", modelId: "large",
+      compactCapabilities: [{ provider: "custom", model: "large", baseUrl: "http://127.0.0.1:1", contextWindow: 600_000, source: "probe" }] });
+    await runtime.command("long-chat");
+    const tokensBefore = runtime.ctx.model.contextWindow - 16_000;
+    const preparation = { tokensBefore, firstKeptEntryId: "tail", messagesToSummarize: [
+      { role: "user", content: "a".repeat(tokensBefore * 4), timestamp: 1 },
+    ], turnPrefixMessages: [], isSplitTurn: false, settings: { reserveTokens: 16_384, keepRecentTokens: 24_000 } };
+    const result = await runtime.event("session_before_compact", {
+      reason: "threshold", willRetry: false, preparation, branchEntries: [], signal: new AbortController().signal,
+    });
+    expect(result).toHaveProperty("compaction");
+    expect(tokensBefore).toBe(451_904);
+    expect(runtime.notices.some((entry) => entry.text.includes("compact@451904"))).toBe(true);
+  });
+
   test("long-chat переживает сжатие, а off отдаёт порог Pi", async () => {
     const runtime = fakePi();
     await runtime.command("long-chat");
     await runtime.event("session_compact", { reason: "overflow", willRetry: true, compactionEntry: { tokensBefore: 590_000 } });
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
+    expect(runtime.ctx.model.contextWindow).toBe(467_904);
     await runtime.command("off");
     expect(runtime.compactOptions).toHaveLength(0);
   });
@@ -392,24 +409,24 @@ describe("режимы окна", () => {
     const runtime = fakePi({ setModelResults: ["reject", true], emitModelSelect: true });
     await runtime.command("long-chat");
     expect(runtime.ctx.model.contextWindow).toBe(272_000);
-    expect(runtime.setModelCalls.map((model) => model.contextWindow)).toEqual([600_000, 272_000]);
+    expect(runtime.setModelCalls.map((model) => model.contextWindow)).toEqual([467_904, 272_000]);
   });
 
   test("сбой перехода к economy сохраняет длинный режим", async () => {
     const runtime = fakePi({ setModelResults: [true, "reject", true], emitModelSelect: true });
     await runtime.command("long-chat");
     await runtime.command("economy");
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
+    expect(runtime.ctx.model.contextWindow).toBe(467_904);
     expect(runtime.notices.some((entry) => entry.text.includes("сохранён прежний режим"))).toBe(true);
-    expect(runtime.notices.some((entry) => entry.text.includes("context: long-chat") && entry.text.includes("600000"))).toBe(true);
+    expect(runtime.notices.some((entry) => entry.text.includes("context: long-chat") && entry.text.includes("467904"))).toBe(true);
   });
 
   test("повторный сбой economy честно показывает фактическое окно", async () => {
     const runtime = fakePi({ setModelResults: ["reject", false, "reject", true], emitModelSelect: true });
     await runtime.command("long-chat");
     await runtime.command("economy");
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
-    expect(runtime.notices.some((entry) => entry.text.includes("context: economy") && entry.text.includes("600000") && entry.text.includes("source=fallback"))).toBe(true);
+    expect(runtime.ctx.model.contextWindow).toBe(467_904);
+    expect(runtime.notices.some((entry) => entry.text.includes("context: economy") && entry.text.includes("467904") && entry.text.includes("source=fallback"))).toBe(true);
   });
 
   test("потерянное окно режима возвращается перед запросом хода", async () => {
@@ -449,7 +466,7 @@ describe("режимы окна", () => {
     const runtime = fakePi({ branch, sessionId: `legacy-${Date.now()}` });
     await runtime.event("session_start", { reason: "startup" });
     await runtime.event("session_start", { reason: "reload" });
-    expect(runtime.ctx.model.contextWindow).toBe(600_000);
+    expect(runtime.ctx.model.contextWindow).toBe(467_904);
     expect(runtime.notices.filter((entry) => entry.text.includes("порог"))).toHaveLength(0);
   });
 });

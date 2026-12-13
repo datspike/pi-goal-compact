@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveCompactCapability, type CompactCapabilityOverride } from "../compaction/compact-budget.js";
-import { formatFooter, resolvePolicy, type ContextMode } from "../compaction/policy.js";
+import { COMPACT_WINDOW_MARGIN, resolveCompactCapability, type CompactCapabilityOverride } from "../compaction/compact-budget.js";
+import { COMPACTION_RESERVE, formatFooter, resolvePolicy, type ContextMode } from "../compaction/policy.js";
 import { appendMode, restoreMode } from "../compaction/session-mode.js";
 import { STATUS_KEY, withCurrentRecordNames } from "../records.js";
 import type { Say } from "../language.js";
@@ -37,8 +37,15 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 	const capability = (ctx: ExtensionContext) => ctx.model
 		? resolveCompactCapability(ctx.model, declared(ctx), overrides)
 		: { window: 0, source: "unsupported" as const, outputLimitEnforced: false };
-	const resolved = (ctx: ExtensionContext) =>
-		resolvePolicy(mode, ctx.model, declared(ctx), { sessionOverrideWindow: capability(ctx).window });
+	const resolved = (ctx: ExtensionContext) => {
+		const route = capability(ctx);
+		// Pi запускает сжатие по contextWindow модели, не по цифре в статусе.
+		// Запас до порога оставляем на последний ход и инструкции сводки.
+		const maxOutput = ctx.model?.maxTokens ?? 0;
+		const reserve = route.outputLimitEnforced ? Math.min(maxOutput, COMPACTION_RESERVE) : maxOutput;
+		const compactInputLimit = maxOutput > 0 ? route.window - reserve - COMPACT_WINDOW_MARGIN : 0;
+		return resolvePolicy(mode, ctx.model, declared(ctx), { sessionOverrideWindow: route.window, compactInputLimit });
+	};
 	const policy = (ctx: ExtensionContext) => {
 		const current = resolved(ctx);
 		const actualWindow = ctx.model?.contextWindow;

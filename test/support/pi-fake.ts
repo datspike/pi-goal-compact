@@ -98,7 +98,7 @@ export function fakePi(options: FakeOptions = {}) {
             usage: { input: 250_000, output: 1_200, cacheRead: 200_000, cacheWrite: 0, totalTokens: 251_200, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.02 } },
           },
     },
-    sessionManager: { getEntries: () => branch, getBranch: () => branch, getSessionId: () => sessionId, getSessionFile: () => undefined,
+    sessionManager: { getHeader: () => null, getEntries: () => branch, getBranch: () => branch, getSessionId: () => sessionId, getSessionFile: () => undefined,
       buildSessionProjection: () => ({ messages: [{ role: "user", content: options.projectionText ?? "fixture", timestamp: 0 }] }),
     },
     getSystemPrompt: () => "fixture system",
