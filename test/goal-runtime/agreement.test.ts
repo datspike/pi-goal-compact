@@ -54,7 +54,7 @@ test("пункты «Решаю сам» сохраняют вид, начина
 test("правка цели принимается только после реплики владельца и несёт новую редакцию договорённости", async () => {
   const harness = await setup();
   const amendment = { amendment: "Добавить разбивку по регионам.", agreement: { ...AGREEMENT, owner_wants: "Собрать отчёт о продажах с разбивкой по регионам." } };
-  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /нужен настоящий ответ владельца/);
+  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /настоящий ответ владельца/);
   await ownerSays(harness, "owner-1", "Добавь разбивку по регионам.");
   await assert.rejects(harness.runTool("amend_goal", { amendment: "Добавить разбивку по регионам.", agreement: undefined }, undefined, { ownerReply: false }), /передай agreement/);
   const applied = await harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }) as { details: { amendment_id: string } };
@@ -64,9 +64,26 @@ test("правка цели принимается только после ре�
   // Ссылку на реплику владельца ставит расширение, а не модель (Т7.1).
   assert.equal(goal.agreement!.ownerEntryId, "owner-1");
   // Одна реплика разрешает одну правку: следующая ждёт новую реплику.
-  await assert.rejects(harness.runTool("amend_goal", { ...amendment, amendment: "Ещё и по менеджерам." }, undefined, { ownerReply: false }), /нужен настоящий ответ владельца/);
+  await assert.rejects(harness.runTool("amend_goal", { ...amendment, amendment: "Ещё и по менеджерам." }, undefined, { ownerReply: false }), /настоящий ответ владельца/);
   // Восстановление документа по amendment_id цель не меняет и реплики не требует.
   await harness.runTool("amend_goal", { amendment_id: applied.details.amendment_id }, undefined, { ownerReply: false });
+});
+
+test("команда Capri открывает поправку договора, а ввод расширения без неё — нет", async () => {
+  const harness = await setup();
+  const goalId = (await read(harness)).goal!.goalId;
+  const amendment = { amendment: "Добавить разбивку по регионам.", agreement: { ...AGREEMENT, owner_wants: "Собрать отчёт о продажах с разбивкой по регионам." } };
+  const text = "Добавь разбивку по регионам.";
+  await harness.emit("input", { type: "input", text, source: "extension" });
+  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /настоящий ответ владельца/);
+  assert.equal((await read(harness)).goal!.agreement!.revision, 1);
+
+  harness.emitBusEvent("pi-recall:goal-reply", { goalId, text, commandId: "capri-send:req-1" });
+  await harness.emit("input", { type: "input", text, source: "extension" });
+  await harness.runTool("amend_goal", amendment, undefined, { ownerReply: false });
+  const amended = await read(harness);
+  assert.equal(amended.goal!.agreement!.revision, 2);
+  assert.match(amended.goal!.agreement!.ownerWants, /по регионам/);
 });
 
 test("подтвердить или отклонить пункт можно только в ходе, начатом репликой владельца", async () => {
