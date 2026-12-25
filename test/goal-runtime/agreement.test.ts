@@ -131,9 +131,11 @@ test("первая попытка закрытия возвращает дого
     assert.match(receipt.message, /Собрать отчёт о продажах за квартал/);
     assert.match(receipt.message, /Квартал — календарный/);
     assert.match(receipt.message, /Отчёт открывается и сходится с выгрузкой/);
-    // Проверенный на модели вариант: ответ по каждому требованию владельца, учёт результатом не считается.
-    assert.match(receipt.message, /по каждому требованию из «Чего хочет владелец» — что именно в сделанной работе ему отвечает/);
-    assert.match(receipt.message, /подтверждают учёт, а не результат/);
+    assert.match(receipt.message, /исходной постановки и последующими поправками владельца/);
+    assert.match(receipt.message, /Восстанови по таймлайну/);
+    assert.match(receipt.message, /при составлении цели, или в процессе работы/);
+    assert.match(receipt.message, /обнови и продолжи текущую цель/);
+    assert.match(receipt.message, /не переделывай готовое/);
     return true;
   });
   assert.equal((await read(harness)).goal!.status, "active");
@@ -177,7 +179,7 @@ test("длинный текст проверки не отклоняется: з
 test("текст в первой попытке не записывается, пустой повтор не закрывает цель даже после переоткрытия", async () => {
   const harness = await setup();
   const before = harness.entries.length;
-  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: verifying.verification }, undefined, { agreementCheck: "raw" }), /Текст первого вызова не засчитан/);
+  await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: verifying.verification }, undefined, { agreementCheck: "raw" }), /agreement_check/);
   await harness.reloadSession("reload");
   await assert.rejects(complete(harness), /передай verification/);
   await assert.rejects(harness.runTool("update_goal", { status: "complete", verification: "  " }, undefined, { agreementCheck: "raw" }), /передай verification/);
@@ -188,7 +190,7 @@ test("текст в первой попытке не записывается, �
 test("без текста проверки первая попытка просит его, вторая с текстом закрывает", async () => {
   const harness = await setup();
   await harness.runTool("report_goal_progress", { ...verifying, status: "working", verification: undefined, summary: "Отчёт собирается.", changed: "Собраны продажи за квартал." });
-  await assert.rejects(complete(harness), /с verification по каждому пункту/);
+  await assert.rejects(complete(harness), /Если после сверки результат готов, передай verification по условиям завершения/);
   assert.equal((await read(harness)).goal!.status, "active");
   await harness.runTool("update_goal", { status: "complete", verification: "Итоги отчёта совпали с выгрузкой." }, undefined, { agreementCheck: "raw" });
   assert.equal((await read(harness)).goal!.status, "complete");

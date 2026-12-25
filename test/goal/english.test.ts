@@ -61,6 +61,8 @@ test("английский /gw и возврат закрытия на свер�
 		assert.doesNotMatch(lines, CYRILLIC);
 		const message = completionReturnMessage(goal);
 		assert.match(message, /The goal is not closed yet/);
+		assert.match(message, /original request and the owner's subsequent corrections/);
+		assert.match(message, /update and continue the current goal/);
 		assert.doesNotMatch(message, CYRILLIC);
 	});
 });

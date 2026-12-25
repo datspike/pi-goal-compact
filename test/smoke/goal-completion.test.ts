@@ -17,6 +17,7 @@ for (const fresh of [false, true]) {
       assert.deepEqual(results.map(row => row.message?.isError), [true, !fresh]);
       assert.match(JSON.stringify(results[0]?.message?.content), /agreement_check/);
       assert.match(JSON.stringify(results[0]?.message?.content), /Отчёт открывается/);
+      assert.match(JSON.stringify(results[0]?.message?.content), /обнови и продолжи текущую цель/);
       const reports = rows.filter(row => row.customType === "goal-compact-projection" && row.data?.kind === "progress_reported");
       assert.equal(reports.length, fresh ? 1 : 0);
       assert.equal(rows.some(row => row.customType === "goal-compact-goal" && row.data?.goal?.status === "complete"), fresh);

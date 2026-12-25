@@ -140,15 +140,16 @@ export function completionFingerprint(goal: AgreementSource, planRevision: numbe
  * сверить работу. Вторая попытка при тех же договорённости и плане закрывает цель.
  */
 export function completionReturnMessage(goal: AgreementSource): string {
-  const unconfirmed = unconfirmedSelfDecided(goal);
   return [
     say("Цель ещё не закрыта: сначала сверь работу с договорённостью.", "The goal is not closed yet: first check the work against the agreement."),
     renderAgreement(goal),
-    // Проверенный вариант Д3: ответ по каждому требованию владельца, а не доказательства учёта.
-    say("Ответь текстом: по каждому требованию из «Чего хочет владелец» — что именно в сделанной работе ему отвечает. Счётчики, квитанции и зелёные проверки подтверждают учёт, а не результат. Если хотя бы одному требованию ответить нечем, работа не закончена: продолжай её или спроси владельца; цель остаётся активной.",
-      "Answer in text: for each requirement in \"What the owner wants\", what exactly in the completed work answers it. Counters, receipts and green checks confirm accounting, not the result. If any requirement has no answer, the work is not finished: keep working or ask the owner; the goal stays active."),
-    unconfirmed.length > 0 ? say(`Владелец не подтверждал ${unconfirmed.length} пункт(ов) «Решаю сам»; при закрытии он увидит их список.`, `The owner has not confirmed ${unconfirmed.length} \"Decided myself\" item(s); they will see the list at completion.`) : "",
-    say("Если сверка опровергла авторство требования, охват проверки или основание для закрытия, пересмотри вывод. Частный результат не заменяет невыполненное условие. Текст первого вызова не засчитан. Если все обязательные условия выполнены, вызови update_goal(complete) с verification по каждому пункту «Готово, когда», не меняя договорённость и план.",
-      "If the check disproves the source of a requirement, the scope of the test or the basis for completion, revisit the conclusion. A partial result does not replace an unmet condition. Text from the first call was not accepted. If all required conditions are met, call update_goal(complete) with verification for each Done when item, without changing the agreement or plan."),
+    say("Сверься со всем текстом исходной постановки и последующими поправками владельца. Восстанови по таймлайну, что было поручено и что в итоге сделано.",
+      "Check the full original request and the owner's subsequent corrections. Use the timeline to reconstruct what was requested and what was actually done."),
+    say("Проверь, не потерялось ли что-нибудь при составлении цели, или в процессе работы. Не ограничивайся пунктами сохранённой договорённости.",
+      "Check whether anything was lost when the goal was written or as the work progressed. Look beyond the items in the saved agreement."),
+    say("Если обнаружил пропущенную работу — обнови и продолжи текущую цель. Если результат уже достигнут — не переделывай готовое, покажи результат.",
+      "If you find unfinished work, update and continue the current goal. If the result has already been achieved, show it instead of redoing the work."),
+    say("Принимай решение о завершении заново, по исходному поручению и фактическому результату.",
+      "Decide afresh whether to finish, based on the original request and the actual result."),
   ].filter(Boolean).join("\n\n");
 }
