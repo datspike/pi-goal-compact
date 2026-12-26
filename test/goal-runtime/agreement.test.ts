@@ -135,6 +135,8 @@ test("первая попытка закрытия возвращает дого
     assert.match(receipt.message, /восстанови замысел и задуманный результат/);
     assert.match(receipt.message, /найди слова владельца в истории сессии .* или открой согласованный бриф/);
     assert.match(receipt.message, /Сверь с фактом каждое требование/);
+    assert.match(receipt.message, /извлеки их из текста инструментом и сравни с первоисточником/);
+    assert.match(receipt.message, /В пределах поручения безопасно проверь, сможет ли получатель/);
     assert.match(receipt.message, /Доделай недостающее; готовое не переделывай/);
     return true;
   });

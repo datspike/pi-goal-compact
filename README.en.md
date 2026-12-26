@@ -20,7 +20,7 @@ Tracking a goal and compacting context serve one purpose: finishing the work tha
 
 **"Decided by me" as a separate list.** Assumptions and choices the agent made without the owner do not dissolve into the goal text. Only the owner can confirm or reject an item.
 
-**Closing with a question.** The first attempt to close a goal returns the agreement to the agent. It has to answer in its own words how the work meets each of the owner's requirements. Counters and green checks confirm bookkeeping, not the result. The agent passes its verification text straight to `update_goal`, so closing usually takes two calls.
+**Closing with a question.** The first attempt to close a goal returns the agreement to the agent. It has to answer in its own words how the work meets each of the owner's requirements. Counters and green checks confirm bookkeeping, not the result. Before retrying, the agent is asked to compare exact values in the finished text with primary sources and check whether the recipient can use the delivered materials. The agent performs the check: the extension does not read or judge the output files. The agent passes its verification text straight to `update_goal`, so closing usually takes two calls.
 
 **What remains after compaction.** The extension asks the model to hand over the current state rather than extend a running log. The target is 10,000–12,000 characters for the whole summary, including file hints. For a split turn, the history and turn prefix share this budget. This is a guideline: the extension neither truncates long answers nor pads short ones.
 

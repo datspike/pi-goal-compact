@@ -19,6 +19,7 @@ for (const fresh of [false, true]) {
       assert.match(JSON.stringify(results[0]?.message?.content), /Отчёт открывается/);
       const returned = JSON.stringify(results[0]?.message?.content);
       assert.match(returned, /восстанови замысел и задуманный результат/);
+      assert.match(returned, /сравни с первоисточником автоматически/);
       assert.match(returned, /Доделай недостающее; готовое не переделывай/);
       assert.doesNotMatch(returned, /передай verification/);
       const reports = rows.filter(row => row.customType === "goal-compact-projection" && row.data?.kind === "progress_reported");

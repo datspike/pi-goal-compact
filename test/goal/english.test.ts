@@ -65,6 +65,8 @@ test("английский /gw и возврат закрытия на свер�
 		assert.match(message, /original request and subsequent corrections/);
 		assert.match(message, /retrieve the owner’s words from session history .* or open the agreed brief/);
 		assert.match(message, /against the actual result/);
+		assert.match(message, /extract them from the text with a tool/);
+		assert.match(message, /Within the authorized scope, safely check whether the recipient/);
 		assert.match(message, /Do what is missing; do not redo finished work/);
 		assert.doesNotMatch(message, CYRILLIC);
 	});
