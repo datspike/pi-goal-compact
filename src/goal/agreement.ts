@@ -143,13 +143,9 @@ export function completionReturnMessage(goal: AgreementSource): string {
   return [
     say("Цель ещё не закрыта: сначала сверь работу с договорённостью.", "The goal is not closed yet: first check the work against the agreement."),
     renderAgreement(goal),
-    say("Сверься со всем текстом исходной постановки и последующими поправками владельца. Восстанови по таймлайну, что было поручено и что в итоге сделано.",
-      "Check the full original request and the owner's subsequent corrections. Use the timeline to reconstruct what was requested and what was actually done."),
-    say("Проверь, не потерялось ли что-нибудь при составлении цели, или в процессе работы. Не ограничивайся пунктами сохранённой договорённости.",
-      "Check whether anything was lost when the goal was written or as the work progressed. Look beyond the items in the saved agreement."),
-    say("Если обнаружил пропущенную работу — обнови и продолжи текущую цель. Если результат уже достигнут — не переделывай готовое, покажи результат.",
-      "If you find unfinished work, update and continue the current goal. If the result has already been achieved, show it instead of redoing the work."),
-    say("Принимай решение о завершении заново, по исходному поручению и фактическому результату.",
-      "Decide afresh whether to finish, based on the original request and the actual result."),
+    say("По исходному поручению и поправкам владельца восстанови замысел и задуманный результат. Сверь их с тем, что получилось на деле, а не только с планом.",
+      "Reconstruct the owner's intent and intended outcome from the original request and subsequent corrections. Check them against what you actually achieved, not just against the plan."),
+    say("Не закрывай цель, пока обязательная работа или проверка не выполнена. Доделай недостающее; готовое не переделывай.",
+      "Do not close while required work or checks are unfinished. Do what is missing; do not redo finished work."),
   ].filter(Boolean).join("\n\n");
 }

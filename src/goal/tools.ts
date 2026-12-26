@@ -97,8 +97,8 @@ const updateGoalParams = () => Type.Object({
     description: say("Принимается только complete. Не вызывай, пока остаётся обязательная работа.", "Only complete is accepted. Do not call this until no required work remains."),
   }),
   // Длина не ограничена схемой: отказ за лишние знаки стоил бы отдельного вызова, запись обрезает текст сама.
-  verification: Type.Optional(Type.String({ minLength: 1, description: say("Пройди по каждому пункту «Готово, когда»: назови наблюдение, которое его подтверждает, либо прямо укажи, что не подтверждено. Если условие допускает несколько путей, укажи, какой доказан и какие не подтверждены. Частная проверка не заменяет обязательный результат: при досрочном закрытии объясни, что изменилось для пользователя относительно исходного поручения и почему этого достаточно по договорённости. Если обязательное условие не подтверждено, не закрывай цель. При включённой сверке передай verification после того, как инструмент вернёт действующую договорённость.",
-    "Check each Done when item: name the observation that establishes it or say what is unverified. If a condition allows alternatives, say which is established and which are unverified. A partial test does not replace a required result: for early completion, explain what changed for the user relative to the original request and why that satisfies the agreement. Do not close if a required condition is unverified. When the check is enabled, pass verification after the tool returns the current agreement.") })),
+  verification: Type.Optional(Type.String({ minLength: 1, description: say("Для каждого условия «Готово, когда» укажи наблюдение, которое его подтверждает. Частичная проверка не заменяет обязательный результат.",
+    "For each Done when condition, name the observation that establishes it. A partial check does not replace a required result.") })),
 });
 
 const recordGoalNoteParams = () => Type.Object({
@@ -154,7 +154,7 @@ const goalWorkParams = () => Type.Object({
       title: Type.String({ description: say("Назови состояние, которое можно увидеть: «после повторной петли обработчик сдаёт проверенное», а не «проверить сдачу». Закрывать пункт можно, только когда это состояние уже верно.", "Name an observable state: ‘after a second loop the handler delivers what it checked’, not ‘check delivery’. Close the item only when that state already holds.") }),
       status: stringEnum(["planned", "active", "blocked", "done", "cancelled"] as const),
       source: stringEnum(["user", "agent"] as const),
-      result: Type.Optional(Type.String()),
+      result: Type.Optional(Type.String({ description: say("Для done — чем подтверждён результат; непроверенное не done. Для blocked — что мешает и что уже пробовал.", "For done, what confirmed the result; unverified is not done. For blocked, what is in the way and what you tried.") })),
       evidence: Type.Optional(Type.String()),
     }, { additionalProperties: false })),
     activeDecisionIds: Type.Array(Type.String({ minLength: 1 }), { description: say("noteId записей решений из record_goal_note, которые всё ещё определяют текущий путь.", "noteId values of decision records from record_goal_note that still determine the current path.") }),

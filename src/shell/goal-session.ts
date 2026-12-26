@@ -500,7 +500,7 @@ export function createGoalSession(pi: ExtensionAPI) {
         }
         return { ok: false, operation: "update_goal", applied: false, stage: "agreement_check", retryable: true, goal: checked,
           message: completionReturnMessage(checked),
-          remediation: say("Если после сверки результат готов, передай verification по условиям завершения.", "If the result is ready after the check, provide verification against the completion criteria.") };
+          remediation: say("Если проверка не пройдена, продолжай работу.", "If the check does not pass, keep working.") };
       }
       if (!verification?.trim()) {
         return { ok: false, operation: "update_goal", applied: false, stage: "canonical", retryable: false, goal,

@@ -131,11 +131,10 @@ test("первая попытка закрытия возвращает дого
     assert.match(receipt.message, /Собрать отчёт о продажах за квартал/);
     assert.match(receipt.message, /Квартал — календарный/);
     assert.match(receipt.message, /Отчёт открывается и сходится с выгрузкой/);
-    assert.match(receipt.message, /исходной постановки и последующими поправками владельца/);
-    assert.match(receipt.message, /Восстанови по таймлайну/);
-    assert.match(receipt.message, /при составлении цели, или в процессе работы/);
-    assert.match(receipt.message, /обнови и продолжи текущую цель/);
-    assert.match(receipt.message, /не переделывай готовое/);
+    assert.match(receipt.message, /исходному поручению и поправкам владельца/);
+    assert.match(receipt.message, /восстанови замысел и задуманный результат/);
+    assert.match(receipt.message, /с тем, что получилось на деле/);
+    assert.match(receipt.message, /Доделай недостающее; готовое не переделывай/);
     return true;
   });
   assert.equal((await read(harness)).goal!.status, "active");
@@ -187,10 +186,10 @@ test("текст в первой попытке не записывается, �
   assert.equal((await read(harness)).goal!.status, "active");
 });
 
-test("без текста проверки первая попытка просит его, вторая с текстом закрывает", async () => {
+test("первая попытка возвращает на сверку, вторая с доказательством закрывает", async () => {
   const harness = await setup();
   await harness.runTool("report_goal_progress", { ...verifying, status: "working", verification: undefined, summary: "Отчёт собирается.", changed: "Собраны продажи за квартал." });
-  await assert.rejects(complete(harness), /Если после сверки результат готов, передай verification по условиям завершения/);
+  await assert.rejects(complete(harness), /Если проверка не пройдена, продолжай работу/);
   assert.equal((await read(harness)).goal!.status, "active");
   await harness.runTool("update_goal", { status: "complete", verification: "Итоги отчёта совпали с выгрузкой." }, undefined, { agreementCheck: "raw" });
   assert.equal((await read(harness)).goal!.status, "complete");
