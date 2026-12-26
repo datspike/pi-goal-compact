@@ -325,7 +325,14 @@ export function registerGoalTools(pi: ExtensionAPI, host: ToolHost): void {
       const workingState = host.getGoalWorkingState(ctx);
       if (params.view === "history" && !host.getGoalHistory) throwToolError(say("Эта среда не поддерживает историю цели.", "This host does not support goal history."));
       const response = params.view === "history" ? host.getGoalHistory!(params, ctx) : params.view === "status" ? goalStatusWorkingState(workingState) : workingState;
-      return { content: [{ type: "text", text: JSON.stringify(response, null, 2) }], details: { ...response, error: null } };
+      const full = params.view === undefined || params.view === "full";
+      const text = full && workingState.lifecycle === "active" && !workingState.continuationHeld
+        ? { ...workingState, resumeGuidance: say(
+          "Если продолжаешь по сводке, до выбора следующего шага открой поручение и поправки целиком: бриф или сообщения владельца в истории (если доступны session_search со scope=current, role=user и session_get). Не ограничивай поиск текущей темой. Пройди текст по абзацам: что просили сделать, что передать владельцу, что проверить? Даже короткая просьба внутри абзаца может требовать отдельной работы. Внутренняя проверка не заменяет материал для владельца. Сначала верни каждый пропущенный результат отдельным пунктом в update_goal_work и выполни доступное, затем пиши отчёт. Учитывай поправки и границы, не добавляй условий, не переделывай готовое.",
+          "When resuming from a summary, open the full request and corrections before picking the next step: use the brief or owner messages in history (session_search with scope=current, role=user and session_get if available). Do not restrict the search to the current topic. Read each paragraph: what must be done, handed to the owner, and verified? Even a short request inside a paragraph can require separate work. Internal checks do not replace material for the owner. First restore each missing deliverable as a separate item via update_goal_work and do what is available, then report. Respect corrections and scope; do not add requirements or redo completed work.",
+        ) }
+        : response;
+      return { content: [{ type: "text", text: JSON.stringify(text, null, 2) }], details: { ...response, error: null } };
     },
   });
 

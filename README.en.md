@@ -81,7 +81,7 @@ Without a goal the model is offered only `create_goal`; `checkpoint_compact_cont
 | Tool | Purpose |
 |---|---|
 | `create_goal` | Set a goal with an agreement and a "decided by me" list |
-| `get_goal` | Read the goal: in full, as a status, or its history |
+| `get_goal` | Read the full goal, status or history. For an active goal without a hold, the full view adds a [reminder to check the original request](docs/adr/0034-sverka-pri-chtenii-tseli.md) in the `resumeGuidance` field of the JSON text |
 | `update_goal_work` | Update the work plan and, if needed, publish the report for the same milestone |
 | `report_goal_progress` | Publish a report: waiting for an answer, blocker, verification |
 | `record_goal_note` | Record a decision, a "decided by me" item or a deferred issue |

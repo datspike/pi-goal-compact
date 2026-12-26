@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { language, setLanguage } from "../../src/language.js";
 import { Check } from "typebox/value";
 import { goalStatusWorkingState, type GoalStatusWorkingState, type GoalWorkingState } from "../../src/goal/format.js";
 import type { GoalWorkState } from "../../src/goal/goal-work-state.js";
@@ -13,7 +14,8 @@ type ViewState = { full: GoalWorkingState; status: GoalStatusWorkingState };
 
 async function read<View extends keyof ViewState = "full">(harness: Harness, view?: View) {
   const response = await harness.runTool("get_goal", view ? { view } : {}) as ToolResponse;
-  return { response, state: JSON.parse(response.content[0]!.text) as ViewState[View] };
+  const { resumeGuidance, ...state } = JSON.parse(response.content.map(block => block.text).join("\n"));
+  return { response, state: state as ViewState[View], resumeGuidance: resumeGuidance as string | undefined };
 }
 
 function expectedMetadata(full: GoalWorkingState) {
@@ -33,6 +35,23 @@ function assertStatus(full: GoalWorkingState, status: GoalStatusWorkingState) {
   assert.ok(!("paperCuts" in status));
   if (status.goal) assert.ok(!("objective" in status.goal));
 }
+
+test("Напоминание о пропущенных результатах отделено от данных и доступно только в полном чтении активной цели", async (t) => {
+  const prior = language();
+  t.after(() => setLanguage(prior));
+  const harness = createRuntimeHarness();
+  assert.equal((await read(harness)).resumeGuidance, undefined);
+  await harness.runTool("create_goal", { objective: "Проверить поставку и передать результаты." });
+  for (const locale of ["ru", "en"] as const) {
+    setLanguage(locale);
+    const { response, state, resumeGuidance } = await read(harness);
+    assert.deepEqual(response.details, { ...state, error: null });
+    assert.match(resumeGuidance!, locale === "ru" ? /пропущенный результат/ : /missing deliverable/);
+    assert.equal((await read(harness, "status")).resumeGuidance, undefined);
+    const history = await harness.runTool("get_goal", { view: "history" }) as ToolResponse;
+    assert.equal(JSON.parse(history.content[0]!.text).resumeGuidance, undefined);
+  }
+});
 
 test("get_goal defaults to the unchanged full view; status is explicit and read-only", async (t) => {
   t.mock.method(Date, "now", () => 1_800_000_000_000);
@@ -84,6 +103,7 @@ test("reading status after reload does not answer the outstanding user decision"
   const before = structuredClone(harness.snapshot());
   const count = harness.entries.length;
   const full = (await read(harness)).state;
+  assert.equal((await read(harness)).resumeGuidance, undefined);
   const short = (await read(harness, "status")).state;
   assertStatus(full, short);
   assert.equal(short.awaitingUser, true);
