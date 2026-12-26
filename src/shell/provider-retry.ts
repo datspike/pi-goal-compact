@@ -22,7 +22,9 @@ const outputAttempts = { empty: 1, length: 3 } as const;
 
 function classify(message: string | undefined, status: number | undefined): ProviderRetryErrorClass {
   if (isProviderLimitError(message)) return "not-admitted";
-  // Шлюз иногда оборачивает перегрузку модели в auth_unavailable. Нужен внутренний код, а не догадка по 503.
+  // Обрыв до первого ответа за обёрткой auth_unavailable не доказывает сбой конкретной модели.
+  if ((status === 503 || (status === undefined && /\b503\b/.test(message ?? ""))) &&
+      /\bauth_unavailable\b.*\blast upstream error:\s*empty_stream\b/i.test(message ?? "")) return "unlocalized-temporary";
   if ((status === 503 || /\b503\b/.test(message ?? "")) && /\bserver_is_overloaded\b/i.test(message ?? "")) return "model-temporary";
   if (status === 401 || status === 403 || status === 404 || /\b(unauthorized|invalid_api_key|auth_unavailable|model_not_found)\b/i.test(message ?? "")) return "not-admitted";
   return isRetryableTransientError(message) ? "unlocalized-temporary" : "not-admitted";

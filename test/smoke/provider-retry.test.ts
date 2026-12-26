@@ -25,7 +25,7 @@ type StreamFailure = "stream-unexecuted" | "stream-unsafe" | "stream-shell-exit"
 const socketFailure = "terminated: other side closed (UND_ERR_SOCKET)";
 const shellOutput = "Локальная проверка отклонена.";
 
-async function run(variant: Variant | StreamFailure) {
+async function run(variant: Variant | StreamFailure, gatewayError?: string) {
   const cwd = await mkdtemp(join(tmpdir(), "goal-provider-retry-"));
   const requests: { model: string; context: string }[] = [];
   const statuses: string[] = [];
@@ -68,7 +68,7 @@ async function run(variant: Variant | StreamFailure) {
           : n === 3 ? [{ type: "toolCall", id: "fixture-hold", name: "report_goal_progress", arguments: hold }]
           : n < 3 ? [] : [{ type: "text", text: "Готов полезный результат." }],
         ...(unknownAbort ? { errorMessage: "Operation aborted" } : (plain ? plainFailed : n === 1 || n === 2) ? {
-          errorMessage: `${variant === "retry-after" ? "Server requested 60s retry delay (max: 15s). " : ""}503 {"error":{"code":"server_is_overloaded"}}`,
+          errorMessage: gatewayError ?? `${variant === "retry-after" ? "Server requested 60s retry delay (max: 15s). " : ""}503 {"error":{"code":"server_is_overloaded"}}`,
         } : {}) };
       if (output) {
         if (n === 0) {
@@ -130,7 +130,7 @@ async function run(variant: Variant | StreamFailure) {
       return ok;
     } } : pi;
     if (variant === "legacy-owner") pi.registerCommand("retry", { description: "Занятая старым расширением команда", handler: async () => {} });
-    ({ goal } = compose(api, { enabled: true, windowMs: variant === "escape" ? 60_000 : streamFailure ? 15_000 : 0, allowSwitch: variant !== "disabled" && !variant.startsWith("chat-manual") }));
+    ({ goal } = compose(api, { enabled: true, windowMs: variant === "escape" ? 60_000 : streamFailure || gatewayError ? 15_000 : 0, allowSwitch: variant !== "disabled" && !variant.startsWith("chat-manual") }));
     if (streamFailure) pi.on("tool_execution_start", event => { toolStarts.push(event.toolCallId); });
     if (variant === "output-cancel") pi.on("agent_before_settle", async event => {
       if (event.continue) { escape(); await submit?.(); }
@@ -148,7 +148,7 @@ async function run(variant: Variant | StreamFailure) {
     });
   }] });
   await loader.reload();
-  const { session } = await createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime: runtime, model: { ...models[shell ? 1 : 0]!, provider: "openai", api: "retry-probe", baseUrl: "http://127.0.0.1:1" }, resourceLoader: loader, sessionManager: manager, ...(shell ? { tools: ["+bash"] } : { noTools: "builtin" as const }), settingsManager: SettingsManager.inMemory({ retry: { enabled: !streamFailure, maxRetries: 1, baseDelayMs: 1 }, compaction: { enabled: false } }) });
+  const { session } = await createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime: runtime, model: { ...models[shell || gatewayError && variant === "disabled" ? 1 : 0]!, provider: "openai", api: "retry-probe", baseUrl: "http://127.0.0.1:1" }, resourceLoader: loader, sessionManager: manager, ...(shell ? { tools: ["+bash"] } : { noTools: "builtin" as const }), settingsManager: SettingsManager.inMemory({ retry: { enabled: !streamFailure, maxRetries: 1, baseDelayMs: 1 }, compaction: { enabled: false } }) });
   submit = (second = false) => session.prompt(second ? secondInput : newInput, { streamingBehavior: "steer", ...(second ? { images: [attachment] } : {}) });
   try {
     session.subscribe(event => { if (event.type === "auto_retry_start") standardRetries++; });
@@ -226,6 +226,23 @@ test("SDK: пустой ответ не перезапускает работу,
   assert.equal(requests.length, 2);
   assert.equal(toolExecutions, 1);
   assert.ok(rows.some(row => row.type === "custom" && (row.data as { reason?: string } | undefined)?.reason === "unsafe-tool-result"));
+});
+
+test("SDK: после 503 с empty_stream цель повторяет запрос на той же модели", { timeout: 15_000 }, async () => {
+  const error = 'OpenAI API error (503): {"message":"auth_unavailable: no auth available (last upstream error: empty_stream: upstream stream closed before first payload)"}';
+  for (const [variant, model] of [["disabled", sol], ["switch", astra]] as const) {
+    const { requests, standardRetries, rows } = await run(variant, error);
+    assert.equal(standardRetries, 1);
+    assert.deepEqual(requests.map(request => request.model), Array(5).fill(model));
+    assert.equal(requests[1]?.context, requests[3]?.context);
+    assert.equal(rows.filter(entry => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "create_goal").length, 1);
+  }
+});
+
+test("SDK: 503 с auth_unavailable без причины не открывает длинные повторы", async () => {
+  const { requests, standardRetries } = await run("switch", "OpenAI API error (503): auth_unavailable: no auth available");
+  assert.equal(standardRetries, 1);
+  assert.equal(requests.length, 3);
 });
 
 test("SDK: после штатного повтора Astra передаёт тот же запрос на Sol", { timeout: 8_000 }, async () => {
