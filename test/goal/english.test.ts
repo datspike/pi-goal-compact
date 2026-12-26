@@ -63,7 +63,8 @@ test("английский /gw и возврат закрытия на свер�
 		assert.match(message, /The goal is not closed yet/);
 		assert.match(message, /owner's intent and intended outcome/);
 		assert.match(message, /original request and subsequent corrections/);
-		assert.match(message, /what you actually achieved/);
+		assert.match(message, /retrieve the owner’s words from session history .* or open the agreed brief/);
+		assert.match(message, /against the actual result/);
 		assert.match(message, /Do what is missing; do not redo finished work/);
 		assert.doesNotMatch(message, CYRILLIC);
 	});
