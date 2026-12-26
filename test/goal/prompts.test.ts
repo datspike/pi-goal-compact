@@ -48,6 +48,19 @@ test("continuation prompt uses the canonical completion-audit contract", () => i
   assert.ok(continuation.includes(completionAuditContinuationPromptSection().join("\n")));
 }));
 
+test("оба продолжения отличают отзыв от изменения поручения на обоих языках", () => {
+  const goal = createGoal(null, "Проверить результат", 10).goal;
+  assert.ok(goal);
+  for (const language of ["ru", "en"] as const) {
+    inLanguage(language, () => {
+      for (const message of [continuationPrompt(goal), compactContinuationPrompt(goal)]) {
+        assert.match(message, language === "ru" ? /Отзыв — свидетельство/ : /A review is evidence/);
+        assert.match(message, language === "ru" ? /не меняя ожидания/ : /without changing expectations/);
+      }
+    });
+  }
+});
+
 test("compact continuation keeps marker detection without repeating the full objective", () => {
   const created = createGoal(null, "ship it", 10).goal;
   assert.ok(created);
