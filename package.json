@@ -30,6 +30,8 @@
     "lint:style": "eslint src scripts test",
     "check:public": "node --import tsx scripts/check-public-tree.ts",
     "verify": "npm run typecheck && npm run lint:arch && npm run lint:dead && npm test && npm run check:public && npm run check:formal",
+    "check:golden": "node -e \"if (!process.env.PI_TEST_LEGACY_ROOT) throw Error('Укажите PI_TEST_LEGACY_ROOT для Б5')\" && node --import tsx --test \"test/smoke/*.test.ts\" test/goal-runtime/agreement.test.ts && npm run check:tui",
+    "check:tui": "tsx scripts/check-tui.ts",
     "check:formal": "tsx scripts/check-formal.ts"
   },
   "peerDependencies": {

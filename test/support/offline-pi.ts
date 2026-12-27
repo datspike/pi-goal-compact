@@ -42,7 +42,8 @@ export type Row = {
 /** Точка входа собранного расширения; стенд по умолчанию загружает только её. */
 const EXTENSION = join(repo, "src/index.ts");
 
-function fixtureSource(script: ProbeScript, extensions: readonly string[]): string {
+/** Генерирует расширение с локальным провайдером для RPC и снимков настоящего TUI. */
+export function fixtureSource(script: ProbeScript, extensions: readonly string[] = [EXTENSION], summaryDelayMs = 0): string {
   return `
 ${extensions.map((path, index) => `import extension${index} from ${JSON.stringify(path)};`).join("\n")}
 import { Type } from "typebox";
@@ -50,9 +51,10 @@ import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-wo
 import { appendFileSync } from "node:fs";
 const script = ${JSON.stringify(script)};
 const usage = (input) => ({ input, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: input + 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
-function reply(message) {
+function reply(message, delay = 0) {
   const stream = createAssistantMessageEventStream();
-  queueMicrotask(() => { stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: message.stopReason, message }); stream.end(); });
+  const send = () => { stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: message.stopReason, message }); stream.end(); };
+  if (delay) setTimeout(send, delay); else queueMicrotask(send);
   return stream;
 }
 export default function(pi) {
@@ -60,6 +62,7 @@ export default function(pi) {
   globalThis.__probeLoaded = true;
   pi.registerCommand("probe-reload", { description: "Reload isolated probe", handler: async (_args, ctx) => { await ctx.reload(); } });
   if (!skip) { ${extensions.map((_, index) => `extension${index}(pi);`).join(" ")} }
+  ${summaryDelayMs ? 'pi.on("input", () => ({ action: "handled" }));' : ""}
   let step = 0;
   let truncate = script.truncateFirstSummary;
   pi.on("session_start", (_event, ctx) => {
@@ -82,7 +85,7 @@ export default function(pi) {
           truncate = false;
           return reply({ ...base, stopReason: "length", content: [{ type: "text", text: "## Цель\\nPARTIAL_ONLY" }], usage: usage(100) });
         }
-        return reply({ ...base, stopReason: "stop", content: [{ type: "text", text: script.summaryText ?? "## Цель\\nДовести проверку до закрытия цели.\\n\\n## Исходный запрос\\nПродолжить проверку." }], usage: usage(100) });
+        return reply({ ...base, stopReason: "stop", content: [{ type: "text", text: script.summaryText ?? "## Цель\\nДовести проверку до закрытия цели.\\n\\n## Исходный запрос\\nПродолжить проверку." }], usage: usage(100) }, ${summaryDelayMs});
       }
       step++;
       if (step > script.lastStep) throw new Error("Unexpected continuation loop");

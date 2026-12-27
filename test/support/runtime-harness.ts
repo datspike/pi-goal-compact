@@ -132,7 +132,7 @@ function toolInfo(name: string): ReturnType<ExtensionAPI["getAllTools"]>[number]
 
 export function createRuntimeHarness(options: {
   idle?: boolean;
-  mode?: "tui" | "rpc";
+  mode?: ExtensionContext["mode"];
   /** Names reported by `pi.getAllTools()`; include `subagent` to simulate pi-subagents being installed. */
   tools?: string[];
   expandedWidget?: boolean;

@@ -26,7 +26,7 @@ Tracking a goal and compacting context serve one purpose: finishing the work tha
 
 The model is asked to preserve the owner's words about the goal verbatim, the status of each decision (accepted, open, rejected), every related object (merge requests, branches, environments), the source of each step and exact paths. The goal's own control instructions stay out of the summary. Messages that arrive during compaction, such as subagent notifications, do not cancel it: they stay in the window right after the summary.
 
-**Work without extra nudging.** While a goal is active and the agent is idle, the extension continues the work with a hidden message. When the agent tries to end its turn with the goal still open, the message asks it to check the work against "Done when": continue with an unmet item, or close the goal with a verification. It accounts time and tokens, pauses the goal on Esc, and survives provider errors, context overflow, restarts and `/reload`. When the agent is waiting for the owner's answer, there are no continuations.
+**Work without extra nudging.** While a goal is active and the agent is idle, the extension continues the work with a hidden message. When the agent tries to end its turn with the goal still open, the message asks it to check the work against "Done when": continue with an unmet item, or close the goal with a verification. It accounts time and tokens, pauses the goal on Esc, and survives provider errors, context overflow, restarts and `/reload`. When the agent is waiting for the owner's answer, there are no continuations. In one-shot modes (`-p` and `--mode json`), Pi sends the initial prompt first. Normal goal continuation applies after that turn.
 
 In a native subagent fork, the parent's Goal remains history: it neither starts a turn nor controls the child's completion. The child can create its own Goal, which survives restarts and `/reload`. Interactive forks keep their previous continuation behavior.
 
@@ -216,6 +216,9 @@ An empty response, including reasoning without an answer, can be retried once. A
 
 ## How it is verified
 
+- `npm run check:golden` runs Б1–Б6 offline. It requires tmux and `PI_TEST_LEGACY_ROOT`. Unlike `verify`, it does not allow skipping Б5.
+- `npm run check:tui` runs Б4 offline in a private tmux server. It prints the directory containing the screen captures and session logs.
+- For Б5, set `PI_TEST_LEGACY_ROOT` to a directory containing trusted checkouts of `pi-codex-goal` and `context-compaction`. An incomplete explicit directory fails the test. Without this variable the test looks for sibling repositories and reports a skip if they are missing.
 - `npm run verify` checks types, layers, dead code, tests, privacy boundaries, and the TLA+ models.
 - The TLA+ models check goal continuation, the agreement, model transfer, request retry, and recovery after context overflow. Correct models pass; deliberate faults produce counterexamples. See the [formal checks](formal/README.md) and [decision 0008](docs/adr/0008-formalnaya-proverka.md) (in Russian).
 - Smoke runs on real Pi without network: an answer to a question survives compaction and restart, a session of the earlier pair continues under the new version, a goal change without an owner message is rejected, the context window is restored after the host rebuilds the model, and overflow followed by a `length` reply ends in a paused goal.

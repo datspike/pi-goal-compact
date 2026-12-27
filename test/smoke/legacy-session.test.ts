@@ -3,7 +3,7 @@
  * прежняя пара `pi-codex-goal` и `context-compaction`, а продолжает собранное расширение — цель видна,
  * продолжается после ответа владельца и закрывается.
  *
- * Прежние репозитории ищутся рядом с этим; без них проверка пропускается.
+ * Без явного каталога прежние репозитории ищутся рядом. Явный путь обязателен к проверке.
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -12,7 +12,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { probeSteps, withProbe, type ProbeScript, type Row } from "../support/offline-pi.js";
 
-const siblings = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const configured = process.env.PI_TEST_LEGACY_ROOT;
+const siblings = configured ? resolve(configured) : resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const legacy = [resolve(siblings, "pi-codex-goal/src/index.ts"), resolve(siblings, "context-compaction/index.ts")];
 const available = legacy.every((path) => existsSync(path));
 
@@ -34,7 +35,8 @@ const script: ProbeScript = {
 
 const goalIds = (rows: Row[], type: string) => new Set(rows.filter((row) => row.customType === type).map((row) => row.data?.goal && (row.data.goal as { goalId?: string }).goalId).filter(Boolean));
 
-test("Б5: сессия прежней пары с незакрытой целью продолжается и закрывается новой версией", { timeout: 60_000, skip: available ? false : "нет соседних репозиториев pi-codex-goal и context-compaction" }, async () => {
+test("Б5: сессия прежней пары с незакрытой целью продолжается и закрывается новой версией", { timeout: 60_000, skip: configured || available ? false : "нет соседних репозиториев pi-codex-goal и context-compaction" }, async () => {
+  assert.ok(available, "В PI_TEST_LEGACY_ROOT нет обоих расширений прежней пары");
   await withProbe(script, async (start) => {
     const old = await start("legacy", { extensions: legacy });
     assert.deepEqual(probeSteps(old), [1, 2, 3], "прежняя пара остановилась в ожидании ответа");

@@ -229,6 +229,9 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
       if (failure) ctx.ui.notify(failure, "warning");
       return;
     }
+    // В разовом режиме Pi ещё не поставил первый запрос в очередь: isIdle здесь обманчив.
+    // После обработки запроса продолжением управляет обычная граница хода.
+    if (event.reason === "startup" && (ctx.mode === "print" || ctx.mode === "json")) return;
     wake(ctx);
   });
   pi.on("session_tree", (_event, ctx) => {

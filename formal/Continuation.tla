@@ -23,7 +23,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS Bug, MaxEpoch, MaxQueue
 
 Bugs == {"none", "noDedupe", "noHoldCheck", "noFreshGuard", "noWriteGuard",
-         "noNotice", "noGoalCheckOnTicket", "completeRuns", "noDeferredWakeCancel"}
+         "noNotice", "noGoalCheckOnTicket", "completeRuns", "noDeferredWakeCancel", "wakeBeforePrompt"}
 ASSUME Bug \in Bugs
 
 Goals == {"none", "active", "paused", "awaiting", "complete"}
@@ -363,7 +363,18 @@ CancelContextSwitch ==
     /\ UNCHANGED <<goal, epoch, agent, outcome, queue, ownerReplied, writeUnknown,
                    checkpoint, subagents, errorTimer, notice, bad>>
 
+\* В разовом запуске Pi передаёт первый запрос сразу после загрузки.
+\* В этот момент isIdle ещё истинно: нельзя занимать ход скрытым билетом.
+StartWithPrompt ==
+    /\ goal = "active" /\ agent = "idle" /\ queue = <<>>
+    /\ ~WriteBlocks /\ subagents = 0
+    /\ queue' = IF Bug = "wakeBeforePrompt" THEN Enqueue ELSE queue
+    /\ bad' = IF bad = "" /\ queue' # queue THEN "P27_PromptCollision" ELSE bad
+    /\ UNCHANGED <<goal, epoch, agent, outcome, ownerReplied, writeUnknown,
+                   checkpoint, subagents, errorTimer, notice>>
+
 CoreNext ==
+    \/ StartWithPrompt
     \/ OwnerInput \/ ResumeCommand \/ ClearGoal \/ Abort
     \/ CreateGoal \/ ReportAwaiting \/ ReportWorking \/ CompleteGoal
     \/ RequestCheckpoint \/ StartSubagent \/ ProviderError
@@ -401,6 +412,7 @@ P4_NoUnknownWrite  == bad # "P4_UnknownWrite"
 P5_NoStaleTicket   == bad # "P5_StaleTicket"
 
 \* П17. Пробуждение старого контекста не выдаёт билет после начала смены.
+P27_PromptFirst == bad # "P27_PromptCollision"
 P17_NoDeferredWakeDuringSwitch == bad # "P17_DeferredWakeDuringSwitch"
 
 \* П6. Активная цель в простое не стоит молча: есть свежий билет, сжатие,

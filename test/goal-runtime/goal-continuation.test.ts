@@ -13,6 +13,22 @@ import {
 
 type Harness = ReturnType<typeof createRuntimeHarness>;
 
+for (const mode of ["json", "print", "rpc", "tui"] as const) {
+  test(`старт с активной целью: первый ход в режиме ${mode}`, async () => {
+    const harness = createRuntimeHarness({ mode });
+    await harness.runCommand("ship it");
+    harness.sentMessages.length = 0;
+    await harness.emit("session_start", { type: "session_start", reason: "startup" });
+    await harness.waitForGoalProjection();
+    const single = mode === "json" || mode === "print";
+    assert.equal(goalTickets(harness).length, single ? 0 : 1);
+    if (single) {
+      await harness.emit("agent_start", { type: "agent_start" });
+      assert.equal((await settleRun(harness, "completed")).continued, true);
+    }
+  });
+}
+
 /** Активная цель и выданный, но ещё не доставленный билет продолжения (смена ветки). */
 async function goalWithTicket(): Promise<{ harness: Harness; ticket: ReturnType<typeof goalTickets>[number] }> {
   const harness = createRuntimeHarness();
