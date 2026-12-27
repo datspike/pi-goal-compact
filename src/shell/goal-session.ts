@@ -581,7 +581,7 @@ export function createGoalSession(pi: ExtensionAPI) {
       acknowledged = projection.state.progressEvents.some((entry) => entry.reportId === reportId);
       if (projection.eventApplied === false) return { reportId: null, state: reports.getState(), projection };
       if (holdsContinuation(report.status)) awaitingInputGeneration = publicationInputGeneration;
-      const entry = reports.publish(goal, report, currentTurnIndex, [], reportId, { canonical: true, createdAt: projection.state.progressEvents.at(-1)!.createdAt });
+      const entry = reports.publish(goal, report, currentTurnIndex, [], reportId, { canonical: true, createdAt: projection.state.progressEvents.at(-1)!.createdAt, workState: projection.state.workState });
       if (continuationHeld()) hooks.clearContinuation();
       return { reportId: entry.reportId, state: reports.getState(), projection };
     } catch (error) {
@@ -611,7 +611,8 @@ export function createGoalSession(pi: ExtensionAPI) {
   // (решение 0026): удержание продолжения остаётся только для случая, когда без владельца
   // шагов не осталось. Вопрос владельцу (`awaiting_user`) держит как прежде.
   const blockedWorkStillMovable = (): boolean => {
-    if (reports.getState().lastReport?.status !== "blocked") return false;
+    const report = reports.getState();
+    if (report.requiresUserDecision !== false || report.lastReport?.status !== "blocked") return false;
     const current = projections.current();
     const goal = getGoal();
     return Boolean(current && goal && current.goalId === goal.goalId && actionableGoalWorkItems(current.workState).length > 0);

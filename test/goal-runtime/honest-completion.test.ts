@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRuntimeHarness } from "../support/runtime-harness.js";
+import { createRuntimeHarness, runTurn } from "../support/runtime-harness.js";
 import type { GoalWorkState } from "../../src/goal/goal-work-state.js";
 import type { GoalWorkingState } from "../../src/goal/format.js";
 
@@ -79,6 +79,27 @@ test("незавершённый пункт агента не исчезает �
   await harness.runTool("update_goal", { status: "complete" });
   assert.equal(harness.snapshot().goal?.status, "complete");
 });
+
+for (const question of [false, true]) {
+  test(question ? "локальное препятствие не отменяет вопрос владельцу" : "после локального препятствия рабочий отчёт не останавливает цель", async () => {
+    const { harness } = await setup();
+    if (question) await harness.runTool("report_goal_progress", {
+      action: "publish", status: "awaiting_user", phase: "Жду выбор", needUser: "Какой стенд использовать?", nextStep: "Проверить выбранный стенд.",
+    });
+    await harness.runTool("report_goal_progress", {
+      action: "publish", status: "blocked", phase: "Нет доступа", problemOrDecision: "Стенд недоступен.", nextStep: "Проверить локально.",
+    });
+    assert.equal((await current(harness)).continuationHeld, question);
+    await harness.runTool("report_goal_progress", {
+      action: "publish", status: "working", phase: "Проверяю локально", changed: "Собраны локальные примеры.", nextStep: "Сверить результаты.",
+    });
+    for (const turn of [1, 2]) {
+      if (turn === 2) await harness.reloadSession("reload");
+      assert.equal((await runTurn(harness, turn)).continued, !question);
+      assert.equal((await current(harness)).awaitingUser, question);
+    }
+  });
+}
 
 test("препятствие при доступной работе не удерживает продолжение", async () => {
   const { harness, goalId } = await setup();

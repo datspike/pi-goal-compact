@@ -6,6 +6,7 @@ import { truncateToVisualLines, type ExtensionAPI } from "@earendil-works/pi-cod
 
 import type { GoalArtifactRef, GoalUsage, SessionEntryLike, ThreadGoal } from "./types.js";
 import { RECORD } from "../records.js";
+import { actionableGoalWorkItems, type GoalWorkState } from "./goal-work-state.js";
 import { isGoalProjectionEvent } from "./goal-projection-reducer.js";
 import {
   type GoalProgressEventKind,
@@ -125,8 +126,9 @@ export function createGoalReportState(policy: GoalReportPolicy = DEFAULT_GOAL_RE
   };
 }
 
-/** Keep the same sticky hold rules for live reports and both replay formats. */
-function applyReportHold(state: GoalReportState, report: GoalProgressReport): void {
+/** Локальное препятствие не создаёт ожидания и не снимает прежний вопрос владельцу. */
+function applyReportHold(state: GoalReportState, report: GoalProgressReport, work: GoalWorkState | null): void {
+  if (report.status === "blocked" && actionableGoalWorkItems(work).length > 0) return;
   if (holdsContinuation(report.status)) {
     // A blocked report must not discard an unanswered choice.
     state.requiresUserDecision = (state.requiresUserDecision ?? state.awaitingUser) || report.status === "awaiting_user";
@@ -380,7 +382,14 @@ export function reconstructGoalReportState(
 
   const questionCalls = new Set<string>();
   const answeredQuestions = new Set<string>();
+  // Важен план на момент отчёта, а не последний план ветки.
+  let work: GoalWorkState | null = null;
   for (const entry of normalizeReportEntries([...entries])) {
+    if (entry.type === "custom" && entry.customType === GOAL_PROJECTION_ENTRY_TYPE &&
+        isGoalProjectionEvent(entry.data) && entry.data.goalId === goalId && entry.data.kind === "work_state_updated") {
+      work = entry.data.workState;
+      continue;
+    }
     if (entry.type === "message" && isRecord(entry) && isRecord(entry.message)) {
       const message = entry.message;
       const answeredId = consumeQuestionAnswer(message, questionCalls);
@@ -400,7 +409,7 @@ export function reconstructGoalReportState(
       state.lastReportTurn = null;
       state.lastEventKind = normalizedGoalProgressEventKind(entry.data.report);
       if (entry.data.report.verification) state.latestUsefulVerification = entry.data.report.verification;
-      applyReportHold(state, entry.data.report);
+      applyReportHold(state, entry.data.report, work);
       continue;
     }
     if (entry.type !== "custom" || entry.customType !== GOAL_PROGRESS_ENTRY_TYPE || !isGoalReportEntry(entry.data)) {
@@ -449,7 +458,7 @@ export function reconstructGoalReportState(
     }
     reportIds.add(entry.data.reportId);
     applyActionAnchor(state, entry.data);
-    applyReportHold(state, entry.data.report);
+    applyReportHold(state, entry.data.report, work);
     state.lastReportId = entry.data.reportId;
     state.lastReportAt = entry.data.createdAt;
     state.lastReportTurn = entry.data.turnIndex;
@@ -634,7 +643,7 @@ export function createGoalReports(pi: Pick<ExtensionAPI, "appendEntry">) {
     turnIndex: number | null,
     artifactRefs: GoalArtifactRef[] = [],
     reportId: string = randomUUID(),
-    options: { canonical?: boolean; createdAt?: number } = {},
+    options: { canonical?: boolean; createdAt?: number; workState?: GoalWorkState | null } = {},
   ): Extract<GoalReportEntry, { kind: "publish" }> => {
     const existing = publishedReports.get(reportId);
     if (existing) return existing;
@@ -657,7 +666,7 @@ export function createGoalReports(pi: Pick<ExtensionAPI, "appendEntry">) {
     if (!options.canonical) pi.appendEntry(GOAL_PROGRESS_ENTRY_TYPE, entry);
     publishedReports.set(entry.reportId, entry);
     applyActionAnchor(state, entry);
-    applyReportHold(state, entry.report);
+    applyReportHold(state, entry.report, options.workState ?? null);
     state.lastReportId = entry.reportId;
     state.lastReportAt = entry.createdAt;
     state.lastReportTurn = entry.turnIndex;
