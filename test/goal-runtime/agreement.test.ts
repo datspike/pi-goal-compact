@@ -133,6 +133,23 @@ for (const variant of ["ветка", "цель", "редакция"] as const) {
   });
 }
 
+for (const streamingBehavior of ["steer", "followUp"] as const) {
+  test(`одинаковый текст: обычный ${streamingBehavior} не забирает полномочия Capri`, async () => {
+    const h = await setup();
+    await h.emit("input", { ...fromCapri, streamingBehavior });
+    h.setPendingMessages(true);
+    connectCapri(h);
+    await h.emit("input", { ...fromCapri, streamingBehavior: "steer" });
+    for (const capri of [streamingBehavior === "followUp", streamingBehavior === "steer"]) {
+      await deliver(h, fromCapri.text);
+      const attempt = h.runTool("amend_goal", change, undefined, noExtraReply);
+      if (capri) await attempt;
+      else await assert.rejects(attempt, /настоящий ответ владельца/);
+    }
+    assert.equal(h.snapshot().goal?.agreement?.revision, 2);
+  });
+}
+
 test("вторая команда в очереди Pi не затирает первую и не расходуется вместе с ней", async () => {
   const h = await setup();
   connectCapri(h);

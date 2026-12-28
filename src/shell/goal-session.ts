@@ -104,7 +104,10 @@ export function createGoalSession(pi: ExtensionAPI) {
   // Настоящие реплики владельца для правки цели (Д8) и состояния пунктов «Решаю сам» (Д4):
   // сообщение владельца, ответ `ask_user`, принятый ответ из Recall. После перезагрузки счёт
   // начинается заново — правка и подтверждение ждут новую реплику.
-  const pendingCapri: { text: string; expiresAt: number; sessionId: string }[] = [];
+  type PendingInput = { text: string; sessionId: string; capriExpiresAt?: number };
+  const steering: PendingInput[] = [];
+  const followUps: PendingInput[] = [];
+  const resetQueue = (): void => { steering.length = 0; followUps.length = 0; };
   let delegated: { amendment?: string } | null = null;
   let ownerReplySeq = 0;
   let ownerReplySeqAtGoalChange = 0;
@@ -244,7 +247,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     userInstructionGoalId = null;
     userInputGeneration++;
     remoteInput = null;
-    if (!sameSessionTree) pendingCapri.length = 0;
+    if (!sameSessionTree) resetQueue();
     delegated = null;
     ownerReplySeq = 0;
     ownerReplySeqAtGoalChange = 0;
@@ -730,14 +733,34 @@ export function createGoalSession(pi: ExtensionAPI) {
   };
 
   /**
-   * Ввод владельца: запоминает разрешение на возобновление этой цели и квитанцию ответа.
-   * Ответ из Recall засчитывается, только если совпал текст и цель всё ещё ждёт ответа.
+   * В Pi steer идёт перед followUp, а внутри каждой очереди сообщения идут по порядку.
+   * Учитываем и обычный ввод: одинаковый текст не делает соседние сообщения равноправными.
    */
-  const noteInput = (text: string, fromExtension: boolean, ctx: ExtensionContext): void => {
+  const trackInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, followUp: boolean): boolean => {
+    if (!ctx.hasPendingMessages()) resetQueue();
+    else if (!steering.length && !followUps.length) return false; // Начало очереди не наблюдали.
+    const input: PendingInput = { text, sessionId: ctx.sessionManager.getSessionId() };
+    (followUp ? followUps : steering).push(input);
+    if (!fromExtension) return false;
+    let open = true;
+    pi.events.emit("pi-goal-compact:claim-reply", {
+      sessionId: input.sessionId, text,
+      accept(expiresAt: number) {
+        if (!open || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
+        input.capriExpiresAt = expiresAt;
+        open = false;
+      },
+    });
+    open = false;
+    return input.capriExpiresAt !== undefined;
+  };
+
+  /** Ввод владельца или пульта. Поручение Capri начнёт действовать при показе сообщения агенту. */
+  const noteInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, behavior?: "steer" | "followUp"): void => {
+    if (trackInput(text, fromExtension, ctx, behavior === "followUp")) return;
     const goal = getGoal();
     const instructionFor = (current: ThreadGoal | null): string | null => !isSlashWorkflow(text) && !text.startsWith("/") ? current?.goalId ?? null : null;
     if (!fromExtension) {
-      pendingCapri.length = 0;
       delegated = null;
       hooks.invalidateExternalRetry();
       userInputGeneration++;
@@ -746,28 +769,7 @@ export function createGoalSession(pi: ExtensionAPI) {
       if (!isSlashWorkflow(text)) reports.noteOrdinaryUserInput(goal);
       return;
     }
-    // Pi может принять несколько steer подряд, а показать их по одному.
-    // Сохраняем порядок только для известной серии отправок из Recall.
-    const queued = ctx.hasPendingMessages();
-    if (!queued) pendingCapri.length = 0;
-    if (!queued || pendingCapri.length > 0) {
-      const sessionId = ctx.sessionManager.getSessionId();
-      let open = true;
-      let claimed = false;
-      pi.events.emit("pi-goal-compact:claim-reply", {
-        sessionId, text,
-        accept(expiresAt: number) {
-          if (!open || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
-          pendingCapri.push({ text, expiresAt, sessionId });
-          claimed = true;
-          open = false;
-        },
-      });
-      open = false;
-      if (claimed) return;
-    }
     // Посторонний ввод не наследует даже неиспользованный ответ владельца.
-    pendingCapri.length = 0;
     delegated = null;
     ownerReplySeqAtGoalChange = ownerReplySeq;
     ownerTurnOpen = false;
@@ -895,16 +897,17 @@ export function createGoalSession(pi: ExtensionAPI) {
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
     noteUserMessage(text: string | null, sessionId: string): void {
-      const pending = pendingCapri.shift();
+      const pending = steering.shift() ?? followUps.shift();
       if (delegated) ownerTurnOpen = false;
       delegated = null;
       if (!pending) return;
       if (pending.sessionId !== sessionId || pending.text !== text) {
-        pendingCapri.length = 0;
+        resetQueue();
         return;
       }
+      if (pending.capriExpiresAt === undefined) return;
       ownerReplySeqAtGoalChange = ownerReplySeq;
-      if (pending.expiresAt <= Date.now()) return;
+      if (pending.capriExpiresAt <= Date.now()) return;
       if (getGoal()?.status !== "active") return;
       delegated = {};
       hooks.invalidateExternalRetry();

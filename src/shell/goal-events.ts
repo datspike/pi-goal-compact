@@ -166,7 +166,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
       session.status.dismissCompletedGoal(ctx);
       onRecoveryUserInput(session.recovery);
     }
-    session.noteInput(event.text, event.source === "extension", ctx);
+    session.noteInput(event.text, event.source === "extension", ctx, event.streamingBehavior);
     if (event.source !== "extension") session.status.refreshUi(ctx);
     // Одно слово «продолжи» (в английском варианте — «continue») — явное разрешение возобновить цель на паузе (Ц06).
     // Другие формы, в том числе слово чужого языка, остаются на толкование модели через resume_goal.
