@@ -175,7 +175,7 @@ pi install "$PWD"
 | `askBeforeGoal` | Правило задать вопросы до постановки цели |
 | `singleFactOwner` | Каждый факт живёт в одном месте: сводка не пересказывает цель, продолжение не повторяет её |
 | `ownerRepliesWithoutGoal` | Без цели после сводки стоят последние реплики владельца дословно |
-| `amendNeedsOwner` | Правка договорённости принимается только после настоящей реплики владельца |
+| `amendNeedsOwner` | Для правки договора нужна реплика владельца, ответ на `ask_user` или команда через авторизованный Capri MCP |
 | `checkpointCompactContinue` | Объявляет модели `checkpoint_compact_continue`; по умолчанию `false` |
 
 Чтобы вернуть инструмент, задай `features.checkpointCompactContinue: true` в `goal-reports.json` и выполни `/reload` или перезапусти Pi в каталоге проекта. При `false` инструмент вообще не регистрируется. Флаг не меняет автоматическое сжатие по порогу и переполнению, `/compact`, `session_before_compact` и `session_compact`.

@@ -19,7 +19,7 @@ export interface GoalFeatures {
   singleFactOwner: boolean;
   /** Д7: без цели после сводки стоят последние реплики владельца дословно. */
   ownerRepliesWithoutGoal: boolean;
-  /** Д8: правка цели принимается только после настоящей реплики владельца. */
+  /** Д8: для правки договора нужна реплика владельца, ответ на `ask_user` или команда через авторизованный Capri MCP. */
   amendNeedsOwner: boolean;
   /** Объявлять модели инструмент сжатия по контрольной точке; по умолчанию скрыт. */
   checkpointCompactContinue: boolean;

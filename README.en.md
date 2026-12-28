@@ -175,7 +175,7 @@ The switches in `features` change one improvement without touching the others. G
 | `askBeforeGoal` | The rule to ask questions before setting a goal |
 | `singleFactOwner` | Each fact lives in one place: the summary does not retell the goal, the continuation does not repeat it |
 | `ownerRepliesWithoutGoal` | Without a goal, the owner's latest messages follow the summary verbatim |
-| `amendNeedsOwner` | An agreement change is accepted only after a real owner message |
+| `amendNeedsOwner` | An amendment requires an owner message, an `ask_user` answer or a command through the authorized Capri MCP channel |
 | `checkpointCompactContinue` | Offers `checkpoint_compact_continue` to the model; defaults to `false` |
 
 To restore the tool, set `features.checkpointCompactContinue: true` in `goal-reports.json` and run `/reload` or restart Pi in the project directory. With `false`, the tool is not registered at all. The flag does not change automatic threshold or overflow compaction, `/compact`, `session_before_compact`, or `session_compact`.
