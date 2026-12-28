@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import type { GoalWorkingState } from "../../src/goal/format.js";
-import { assistantMessage, createRuntimeHarness, settleRun } from "../support/runtime-harness.js";
+import { assistantMessage, createRuntimeHarness, sessionCompactEvent, settleRun } from "../support/runtime-harness.js";
 
 type Harness = ReturnType<typeof createRuntimeHarness>;
 
@@ -69,7 +69,7 @@ test("правка цели принимается только после ре�
   await harness.runTool("amend_goal", { amendment_id: applied.details.amendment_id }, undefined, { ownerReply: false });
 });
 
-test("команда Capri открывает поправку договора, а ввод расширения без неё — нет", async () => {
+test("проверенная команда Capri открывает одну поправку только после доставки", async () => {
   const harness = await setup();
   const goalId = (await read(harness)).goal!.goalId;
   const amendment = { amendment: "Добавить разбивку по регионам.", agreement: { ...AGREEMENT, owner_wants: "Собрать отчёт о продажах с разбивкой по регионам." } };
@@ -78,12 +78,56 @@ test("команда Capri открывает поправку договора,
   await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /настоящий ответ владельца/);
   assert.equal((await read(harness)).goal!.agreement!.revision, 1);
 
-  harness.emitBusEvent("pi-recall:goal-reply", { goalId, text, commandId: "capri-send:req-1" });
+  harness.onBusEvent("pi-goal-compact:claim-amendment", raw => {
+    const claim = raw as { sessionId: string; text: string; goalId: string; revision: number; accept(expiresAt: number): void };
+    assert.deepEqual([claim.sessionId, claim.text, claim.goalId, claim.revision], ["session", text, goalId, 1]);
+    claim.accept(Date.now() + 60_000);
+  });
   await harness.emit("input", { type: "input", text, source: "extension" });
+  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /approval/);
+  await harness.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
+  await harness.emit("session_compact", sessionCompactEvent());
   await harness.runTool("amend_goal", amendment, undefined, { ownerReply: false });
   const amended = await read(harness);
   assert.equal(amended.goal!.agreement!.revision, 2);
   assert.match(amended.goal!.agreement!.ownerWants, /по регионам/);
+  await assert.rejects(harness.runTool("amend_goal", { ...amendment, amendment: "Вторая правка" }, undefined, { ownerReply: false }), /approval/);
+});
+
+for (const variant of ["истечение", "другой текст", "перезагрузка", "смена ветки", "пауза", "другая реплика", "старый ответ"] as const) {
+  test(`поправка через пульт отклоняется: ${variant}`, async () => {
+    const h = await setup();
+    const text = "capri-send:approved";
+    if (variant === "старый ответ") await ownerSays(h, "old", "Как дела?");
+    else h.onBusEvent("pi-goal-compact:claim-amendment", raw => {
+      (raw as { accept(expiresAt: number): void }).accept(Date.now() + (variant === "истечение" ? -1 : 60000));
+    });
+    await h.emit("input", { type: "input", text, source: "extension" });
+    await h.emit("message_start", { type: "message_start", message: { role: "user", content: variant === "другой текст" ? "Нет" : text, timestamp: Date.now() } });
+    if (variant === "перезагрузка") await h.reloadSession("reload");
+    if (variant === "смена ветки") await h.emit("session_tree", { type: "session_tree" });
+    if (variant === "пауза") await h.runCommand("pause");
+    if (variant === "другая реплика") await h.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
+    await assert.rejects(h.runTool("amend_goal", { amendment: text, agreement: AGREEMENT }, undefined, { ownerReply: false }), /approval/);
+    assert.equal(h.snapshot().goal?.agreement?.revision, 1);
+  });
+}
+
+test("поручение на поправку не разрешает заменить цель на паузе", async () => {
+  const h = await setup();
+  await h.runCommand("pause");
+  await h.emit("input", { type: "input", source: "extension", text: "Новая цель" });
+  await assert.rejects(h.runTool("create_goal", { objective: "Новая цель", replace_existing: true }, undefined, { ownerReply: false }), /замены незавершённой/);
+  assert.equal(h.snapshot().goal?.status, "paused");
+  await ownerSays(h, "new", "Замени цель");
+  await h.runTool("create_goal", { objective: "Новая цель", replace_existing: true }, undefined, { ownerReply: false });
+  assert.equal(h.snapshot().goal?.objective, "Новая цель");
+});
+
+test("автоматический ввод не подтверждает решение", async () => {
+  const h = await setup();
+  await h.emit("input", { type: "input", source: "extension", text: "Подтверждаю" });
+  await assert.rejects(h.runTool("record_goal_note", { kind: "decision", action: "update", note_id: h.snapshot().goal!.selfDecided![0]!.id, confirmation: "confirmed" }), /владелец/);
 });
 
 test("подтвердить или отклонить пункт можно только в ходе, начатом репликой владельца", async () => {
@@ -116,6 +160,8 @@ test("ответ владельца на ask_user открывает ход дл
   await harness.runTool("record_goal_note", { kind: "decision", action: "update", note_id: itemId, confirmation: "rejected" });
   const item = (await read(harness)).goal!.selfDecided![0]!;
   assert.deepEqual([item.state, item.ownerEntryId], ["rejected", "answer-1"]);
+  await harness.runTool("amend_goal", { amendment: "Финансовый квартал.", agreement: AGREEMENT }, undefined, { ownerReply: false });
+  assert.equal(harness.snapshot().goal!.agreement!.revision, 2);
 });
 
 const verifying = { action: "publish", status: "verifying", phase: "Сверяю отчёт", summary: "Отчёт собран и сверен с выгрузкой.", verification: "Итоги отчёта совпали с выгрузкой.", nextStep: "Закрыть цель." };

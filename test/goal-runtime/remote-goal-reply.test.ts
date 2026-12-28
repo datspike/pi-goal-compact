@@ -16,20 +16,16 @@ for (const scenario of ['matching', 'wrong-goal', 'wrong-text', 'cancelled', 'un
     if (scenario === 'cancelled') h.emitBusEvent('pi-recall:goal-reply', { commandId: 'command-1', cancel: true });
     await h.emit('input', { type: 'input', source: 'extension', text: scenario === 'wrong-text' ? 'Нет' : 'Да', images: [] });
     const result = await h.runTool('report_goal_progress', working) as { details: { state: { awaitingUser: boolean } } };
-    assert.equal(result.details.state.awaitingUser, scenario !== 'matching' && scenario !== 'capri');
+    assert.equal(result.details.state.awaitingUser, scenario !== 'matching');
   });
 }
 
-test('команда Capri снимает ожидание решения и открывает поправку договора', async () => {
+test('обычная команда Capri не меняет договор под видом ответа из пульта', async () => {
   const h = createRuntimeHarness();
   await h.runCommand('Проверить продолжение');
-  await h.runTool('report_goal_progress', waiting);
   const goalId = h.snapshot().goal!.goalId;
   const text = 'Да, добавляю разбивку по регионам.';
   h.emitBusEvent('pi-recall:goal-reply', { goalId, text, commandId: 'capri-send:wait-req' });
   await h.emit('input', { type: 'input', source: 'extension', text, images: [] });
-  const workingNow = await h.runTool('report_goal_progress', working) as { details: { state: { awaitingUser: boolean } } };
-  assert.equal(workingNow.details.state.awaitingUser, false);
-  await h.runTool('amend_goal', { amendment: 'Добавить разбивку по регионам.', agreement: { owner_wants: 'Собрать отчёт с разбивкой.', done_when: 'Отчёт сходится.' } }, undefined, { ownerReply: false });
-  assert.match(h.snapshot().goal!.agreement!.ownerWants, /разбивкой/);
+  await assert.rejects(h.runTool('amend_goal', { amendment: text, agreement: { owner_wants: 'Собрать отчёт с разбивкой.', done_when: 'Отчёт сходится.' } }, undefined, { ownerReply: false }), /approval/);
 });

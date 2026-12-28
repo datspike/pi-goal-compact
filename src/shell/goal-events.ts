@@ -76,6 +76,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   registerEntryRenderers(pi);
   const toolHost: ToolHost = {
     getGoal: () => session.goalForDisplay(),
+    hasFreshOwnerReply: session.hasFreshOwnerReply,
     getGoalWorkingState: session.getGoalWorkingState,
     getGoalHistory: session.getGoalHistory,
     updateGoalWork: session.updateGoalWork,
@@ -165,7 +166,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
       session.status.dismissCompletedGoal(ctx);
       onRecoveryUserInput(session.recovery);
     }
-    session.noteInput(event.text, event.source === "extension");
+    session.noteInput(event.text, event.source === "extension", ctx.sessionManager.getSessionId());
     if (event.source !== "extension") session.status.refreshUi(ctx);
     // Одно слово «продолжи» (в английском варианте — «continue») — явное разрешение возобновить цель на паузе (Ц06).
     // Другие формы, в том числе слово чужого языка, остаются на толкование модели через resume_goal.
@@ -174,6 +175,13 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
       if (!resumed.ok && ctx.hasUI) ctx.ui.notify(resumed.message, "warning");
     }
     return undefined;
+  });
+
+  pi.on("message_start", ({ message }) => {
+    if (message.role !== "user") return;
+    const content = message.content;
+    session.noteUserMessage(typeof content === "string" ? content
+      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null);
   });
 
   pi.on("before_agent_start", async (event) => {

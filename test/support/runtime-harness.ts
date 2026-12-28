@@ -527,6 +527,7 @@ export function createRuntimeHarness(options: {
       }
       return tool(finish, signal);
     }
+    if (name === "create_goal" && params.replace_existing === true && options.ownerReply !== false) await emit("input", { type: "input", text: "Замени текущую цель.", source: "interactive" });
     if (name === "amend_goal" && typeof params.amendment === "string" && options.ownerReply !== false) await emit("input", { type: "input", text: "Согласен с изменением цели.", source: "interactive" });
     return tool(input, signal);
   }
