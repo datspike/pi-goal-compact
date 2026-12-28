@@ -134,6 +134,34 @@ for (const variant of ["ветка", "цель", "редакция"] as const) {
 }
 
 for (const streamingBehavior of ["steer", "followUp"] as const) {
+  test(`реплика ${streamingBehavior} во время создания цели не расходуется до доставки`, async () => {
+    const h = createRuntimeHarness({ idle: false });
+    const text = "Добавить разбивку по регионам.";
+    await h.emit("input", { type: "input", source: "interactive", streamingBehavior, text });
+    await h.runTool("create_goal", { objective: "Отчёт о продажах", agreement: AGREEMENT, self_decided: [] });
+    await deliver(h, text);
+    await h.runTool("amend_goal", change, undefined, noExtraReply);
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  });
+
+  test(`предыдущий ход не использует ${streamingBehavior} до показа агенту`, async () => {
+    const h = await setup();
+    await h.emit("input", { type: "input", source: "rpc", streamingBehavior, text: "Уточнение" });
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+    await deliver(h, "Другой текст");
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  });
+
+  test(`расширение не наследует одновременный ответ владельца: ${streamingBehavior}`, async () => {
+    const h = await setup();
+    await h.emit("input", { ...fromCapri, source: "interactive", streamingBehavior });
+    h.setPendingMessages(true);
+    await h.emit("input", { ...fromCapri, streamingBehavior });
+    await deliver(h, fromCapri.text);
+    await deliver(h, fromCapri.text);
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  });
+
   test(`одинаковый текст: обычный ${streamingBehavior} не забирает полномочия Capri`, async () => {
     const h = await setup();
     await h.emit("input", { ...fromCapri, streamingBehavior });

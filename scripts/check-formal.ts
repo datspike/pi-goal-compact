@@ -20,7 +20,7 @@ const JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla
 const JAR_SHA256 = "e1f11b75c4b5bc4478ba0ac5cb6ae28e40a01b0016bc33e0aa97da22dfdbcd7f";
 
 interface Run {
-  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "Delegation";
+  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "Delegation" | "OwnerQueue";
   bug: string;
   /** Имя нарушенного свойства или null для исправной модели. */
   expect: string | null;
@@ -38,6 +38,9 @@ export const RUNS: readonly Run[] = [
   { model: "Continuation", bug: "noGoalCheckOnTicket", expect: "P2_HoldHolds", meaning: "билет после сжатия не сверяется с состоянием цели" },
   { model: "Continuation", bug: "noDeferredWakeCancel", expect: "P17_NoDeferredWakeDuringSwitch", meaning: "старый таймер выдаёт билет после начала переключения" },
   { model: "Continuation", bug: "wakeBeforePrompt", expect: "P27_PromptFirst", meaning: "продолжение занимает первый ход до передачи запроса Pi" },
+  { model: "OwnerQueue", bug: "none", expect: null, meaning: "ответ из очереди действует с момента доставки" },
+  { model: "OwnerQueue", bug: "early", expect: "Delivered", meaning: "предыдущий ход получил ещё не показанный ответ" },
+  { model: "OwnerQueue", bug: "lost", expect: "Delivered", meaning: "изменение договора поглотило ответ из очереди" },
   { model: "Delegation", bug: "none", expect: null, meaning: "проверенное поручение доходит до своего ввода" },
   { model: "Delegation", bug: "cancelEarly", expect: "Delivery", meaning: "возврат отправителя снимает полномочие до input" },
   { model: "Delegation", bug: "retain", expect: "Delivery", meaning: "полномочие переживает смену адресата" },
