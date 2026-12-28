@@ -41,6 +41,8 @@ export const RUNS: readonly Run[] = [
   { model: "Delegation", bug: "none", expect: null, meaning: "проверенное поручение доходит до своего ввода" },
   { model: "Delegation", bug: "cancelEarly", expect: "Delivery", meaning: "возврат отправителя снимает полномочие до input" },
   { model: "Delegation", bug: "retain", expect: "Delivery", meaning: "полномочие переживает смену адресата" },
+  { model: "Delegation", bug: "trustAny", expect: "Delivery", meaning: "обычный ввод получает полномочие Capri" },
+  { model: "Delegation", bug: "overwrite", expect: "Delivery", meaning: "вторая отправка затёрла первую до доставки" },
   { model: "Agreement", bug: "none", expect: null, meaning: "исправная модель договорённости" },
   { model: "Agreement", bug: "noStrip", expect: "P7_OneCurrentAgreement", meaning: "раздел «Цель» сводки не заменяется" },
   { model: "Agreement", bug: "liveHead", expect: "P14_StableHead", meaning: "начало окна следует за каждой правкой цели" },

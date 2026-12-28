@@ -104,7 +104,8 @@ export function createGoalSession(pi: ExtensionAPI) {
   // Настоящие реплики владельца для правки цели (Д8) и состояния пунктов «Решаю сам» (Д4):
   // сообщение владельца, ответ `ask_user`, принятый ответ из Recall. После перезагрузки счёт
   // начинается заново — правка и подтверждение ждут новую реплику.
-  let delegated: { goalId: string; revision: number; text: string; expiresAt: number; visible: boolean } | null = null;
+  const pendingCapri: { text: string; expiresAt: number; sessionId: string }[] = [];
+  let delegated: { amendment?: string } | null = null;
   let ownerReplySeq = 0;
   let ownerReplySeqAtGoalChange = 0;
   let ownerTurnOpen = false;
@@ -228,7 +229,7 @@ export function createGoalSession(pi: ExtensionAPI) {
   };
 
   /** Восстанавливает цель, отчёты и документ из текущей ветки журнала. */
-  const reloadFromSession = async (ctx: ExtensionContext): Promise<void> => {
+  const reloadFromSession = async (ctx: ExtensionContext, sameSessionTree = false): Promise<void> => {
     const view = goalContext(ctx);
     const branch = view.sessionManager.getBranch();
     const previousGoalId = getGoal()?.goalId ?? null;
@@ -243,6 +244,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     userInstructionGoalId = null;
     userInputGeneration++;
     remoteInput = null;
+    if (!sameSessionTree) pendingCapri.length = 0;
     delegated = null;
     ownerReplySeq = 0;
     ownerReplySeqAtGoalChange = 0;
@@ -348,17 +350,18 @@ export function createGoalSession(pi: ExtensionAPI) {
     if (pending) return canonicalFailure("amend_goal", pending);
     if (!current || (current.status !== "active" && current.status !== "paused")) return appendAmendment(current, amendment, agreement);
     // Восстановление по `amendment_id` цель не меняет, поэтому реплики владельца не требует (Т7.3).
-    const authorized = delegated?.visible && delegated.goalId === current.goalId && current.status === "active"
-      && delegated.revision === current.agreement?.revision && delegated.expiresAt > Date.now();
+    const authorized = delegated && (delegated.amendment === undefined || delegated.amendment === amendment.trim());
     if (recoveryId === undefined && features().amendNeedsOwner && !authorized && ownerReplySeq <= ownerReplySeqAtGoalChange) {
       return { ok: false, message: say(
-        "amend_goal нужен настоящий ответ владельца в Pi, ответ на ask_user или уполномоченная команда Capri после создания цели или прошлой правки; роль user или пересказ сами по себе его не заменяют. Обычная доставка Capri не даёт разрешения: для этой редакции нужна команда с действующим approval. Если это рабочее уточнение в рамках договора, не меняй договор: обнови рабочий план через update_goal_work или запиши решение через record_goal_note и продолжай. Если сообщение меняет договорённость, критерии, минимум времени или полномочия, получи прямой ответ владельца через ask_user, когда он доступен; иначе сообщи, что поправка ждёт прямой реплики владельца, и не повторяй amend_goal в этом ходе.",
-        "amend_goal needs a real owner reply in Pi, an ask_user answer or an authorized Capri command after the goal was created or last amended; a user-role message or a retelling alone does not replace it. Ordinary Capri delivery carries no authority: this revision requires a command with a valid approval. If this is a working clarification within the contract, do not change the contract: update the working plan with update_goal_work or record a decision with record_goal_note and continue. If the message changes the agreement, criteria, minimum time or authority, get a direct owner reply through ask_user when available; otherwise say that the amendment awaits a direct owner reply and do not repeat amend_goal in this turn.",
+        "amend_goal нужен настоящий ответ владельца в Pi, ответ на ask_user или уполномоченная команда Capri после создания цели или прошлой правки; роль user или пересказ сами по себе его не заменяют. Если это рабочее уточнение в рамках договора, не меняй договор: обнови рабочий план через update_goal_work или запиши решение через record_goal_note и продолжай. Если сообщение меняет договорённость, критерии, минимум времени или полномочия, получи прямой ответ владельца через ask_user, когда он доступен; иначе сообщи, что поправка ждёт прямой реплики владельца, и не повторяй amend_goal в этом ходе.",
+        "amend_goal needs a real owner reply in Pi, an ask_user answer or an authorized Capri command after the goal was created or last amended; a user-role message or a retelling alone does not replace it. If this is a working clarification within the contract, do not change the contract: update the working plan with update_goal_work or record a decision with record_goal_note and continue. If the message changes the agreement, criteria, minimum time or authority, get a direct owner reply through ask_user when available; otherwise say that the amendment awaits a direct owner reply and do not repeat amend_goal in this turn.",
       ), goal: current };
     }
     if (current.status === "paused" && continuationHeld()) {
       return { ok: false, message: say("Цель ждёт обычного решения пользователя и без него не продолжится.", "Goal is awaiting an ordinary user decision before it can continue."), goal: current };
     }
+    // После ошибки заполнения договора можно исправить ту же поправку, но не подставить другую.
+    if (recoveryId === undefined && delegated) delegated.amendment = amendment.trim();
     let text = amendment.trim();
     let key = `${current.goalId}\u0000${text}`;
     if (recoveryId !== undefined) {
@@ -371,6 +374,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     }
     const amendmentId = amendmentIdFor(key);
     const alreadyApplied = current.appliedAmendments?.includes(key) === true;
+    if (alreadyApplied && recoveryId === undefined) delegated = null;
     let goal = current;
     if (!alreadyApplied) {
       const validation = appendAmendment(current, amendment, agreement);
@@ -698,7 +702,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     const goal = getGoal();
     const item = goal?.selfDecided?.find((candidate) => candidate.id === itemId);
     if (!goal || !item) return { ok: false, message: say(`Нет пункта «Решаю сам» ${itemId}; список — в get_goal.`, `Unknown Self-decided item ${itemId}; read get_goal for the list.`) };
-    if (features().selfDecidedList && !ownerTurnOpen) return { ok: false, message: say("Подтверждает или отклоняет пункт «Решаю сам» только владелец, а этот ход начат не его прямой репликой, ответом на ask_user либо ответом пульта на ожидающий вопрос. Если это рабочее уточнение в рамках договора, оставь пункт неподтверждённым и продолжай; для смены состояния получи ответ владельца и не решай за него.", "Only the owner confirms or rejects a Self-decided item: this turn was not started by a direct owner reply, an ask_user answer or a remote reply to a pending question. If this is a working clarification within the contract, leave the item unconfirmed and continue; get the owner's answer to change its state and do not decide for them.") };
+    if (features().selfDecidedList && !ownerTurnOpen) return { ok: false, message: say("Подтверждает или отклоняет пункт «Решаю сам» только владелец, а этот ход начат не его прямой репликой, ответом на ask_user командой Capri или ответом пульта на ожидающий вопрос. Если это рабочее уточнение в рамках договора, оставь пункт неподтверждённым и продолжай; для смены состояния получи ответ владельца и не решай за него.", "Only the owner confirms or rejects a Self-decided item: this turn was not started by a direct owner reply, an ask_user answer a Capri command or a remote reply to a pending question. If this is a working clarification within the contract, leave the item unconfirmed and continue; get the owner's answer to change its state and do not decide for them.") };
     if (item.state === state) return { ok: true, message: say("У пункта «Решаю сам» уже такое состояние.", "Self-decided item already has this state.") };
     const ownerEntryId = latestOwnerEntryId(goalContext(ctx).sessionManager.getBranch());
     const next = cloneGoal(goal);
@@ -729,11 +733,12 @@ export function createGoalSession(pi: ExtensionAPI) {
    * Ввод владельца: запоминает разрешение на возобновление этой цели и квитанцию ответа.
    * Ответ из Recall засчитывается, только если совпал текст и цель всё ещё ждёт ответа.
    */
-  const noteInput = (text: string, fromExtension: boolean, sessionId: string): void => {
-    delegated = null;
+  const noteInput = (text: string, fromExtension: boolean, ctx: ExtensionContext): void => {
     const goal = getGoal();
     const instructionFor = (current: ThreadGoal | null): string | null => !isSlashWorkflow(text) && !text.startsWith("/") ? current?.goalId ?? null : null;
     if (!fromExtension) {
+      pendingCapri.length = 0;
+      delegated = null;
       hooks.invalidateExternalRetry();
       userInputGeneration++;
       userInstructionGoalId = instructionFor(goal);
@@ -741,23 +746,32 @@ export function createGoalSession(pi: ExtensionAPI) {
       if (!isSlashWorkflow(text)) reports.noteOrdinaryUserInput(goal);
       return;
     }
-    // Новое сообщение расширения не наследует даже неиспользованный ответ владельца.
-    ownerReplySeqAtGoalChange = ownerReplySeq;
-    ownerTurnOpen = false;
-    userInstructionGoalId = null;
-    if (goal?.status === "active" && goal.agreement) {
-      const { goalId, agreement: { revision } } = goal;
+    // Pi может принять несколько steer подряд, а показать их по одному.
+    // Сохраняем порядок только для известной серии отправок из Recall.
+    const queued = ctx.hasPendingMessages();
+    if (!queued) pendingCapri.length = 0;
+    if (!queued || pendingCapri.length > 0) {
+      const sessionId = ctx.sessionManager.getSessionId();
       let open = true;
-      pi.events.emit("pi-goal-compact:claim-amendment", {
-        sessionId, text, goalId, revision,
+      let claimed = false;
+      pi.events.emit("pi-goal-compact:claim-reply", {
+        sessionId, text,
         accept(expiresAt: number) {
-          if (open && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
-            delegated = { goalId, revision, text, expiresAt, visible: false };
-          }
+          if (!open || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
+          pendingCapri.push({ text, expiresAt, sessionId });
+          claimed = true;
+          open = false;
         },
       });
       open = false;
+      if (claimed) return;
     }
+    // Посторонний ввод не наследует даже неиспользованный ответ владельца.
+    pendingCapri.length = 0;
+    delegated = null;
+    ownerReplySeqAtGoalChange = ownerReplySeq;
+    ownerTurnOpen = false;
+    userInstructionGoalId = null;
     const pending = remoteInput;
     if (!pending) return;
     remoteInput = null;
@@ -880,10 +894,23 @@ export function createGoalSession(pi: ExtensionAPI) {
     noteInput,
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
-    noteUserMessage(text: string | null): void {
-      if (!delegated) return;
-      if (delegated.visible || delegated.text !== text || delegated.expiresAt <= Date.now()) delegated = null;
-      else delegated.visible = true;
+    noteUserMessage(text: string | null, sessionId: string): void {
+      const pending = pendingCapri.shift();
+      if (delegated) ownerTurnOpen = false;
+      delegated = null;
+      if (!pending) return;
+      if (pending.sessionId !== sessionId || pending.text !== text) {
+        pendingCapri.length = 0;
+        return;
+      }
+      ownerReplySeqAtGoalChange = ownerReplySeq;
+      if (pending.expiresAt <= Date.now()) return;
+      if (getGoal()?.status !== "active") return;
+      delegated = {};
+      hooks.invalidateExternalRetry();
+      userInputGeneration++;
+      ownerTurnOpen = true;
+      reports.noteOrdinaryUserInput(getGoal());
     },
     isSlashWorkflow,
     /** Владелец остановил работу или сменил контекст: прежнее слово о возобновлении больше не действует. */
@@ -893,10 +920,10 @@ export function createGoalSession(pi: ExtensionAPI) {
       hooks.invalidateExternalRetry();
     },
     /** Конец прогона: слово владельца относилось только к этому ходу. */
-    endUserTurn(): void { userInstructionGoalId = null; ownerTurnOpen = false; },
+    endUserTurn(): void { userInstructionGoalId = null; ownerTurnOpen = false; delegated = null; },
     /** Ответ владельца на `ask_user` внутри прогона — тоже настоящая реплика. */
     noteOwnerAnswer: noteOwnerReply,
-    hasFreshOwnerReply: () => ownerReplySeq > ownerReplySeqAtGoalChange,
+    hasFreshOwnerReply: () => ownerReplySeq > ownerReplySeqAtGoalChange || (delegated !== null && delegated.amendment === undefined),
     getFeatures: features,
     addSelfDecided,
     setSelfDecidedState,

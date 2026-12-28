@@ -147,10 +147,10 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
     session.markRun(false);
     activeToolCalls.clear();
   };
-  const reload = async (ctx: ExtensionContext): Promise<void> => {
+  const reload = async (ctx: ExtensionContext, sameSessionTree = false): Promise<void> => {
     resetRun();
     session.status.setActivity(null, { refresh: false });
-    await session.reloadFromSession(ctx);
+    await session.reloadFromSession(ctx, sameSessionTree);
     session.accountingState.activeGoalId = null;
     session.accountingState.lastAccountedAt = null;
     session.accountingState.waiting = false;
@@ -158,7 +158,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   };
 
   pi.on("session_start", async (_event, ctx) => { await reload(ctx); refreshToolRules(); syncGoalTools(true); });
-  pi.on("session_tree", async (_event, ctx) => { await reload(ctx); refreshToolRules(); syncGoalTools(true); });
+  pi.on("session_tree", async (_event, ctx) => { await reload(ctx, true); refreshToolRules(); syncGoalTools(true); });
 
   pi.on("input", async (event, ctx) => {
     // Слово владельца снимает накопленные попытки восстановления после ошибок.
@@ -166,7 +166,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
       session.status.dismissCompletedGoal(ctx);
       onRecoveryUserInput(session.recovery);
     }
-    session.noteInput(event.text, event.source === "extension", ctx.sessionManager.getSessionId());
+    session.noteInput(event.text, event.source === "extension", ctx);
     if (event.source !== "extension") session.status.refreshUi(ctx);
     // Одно слово «продолжи» (в английском варианте — «continue») — явное разрешение возобновить цель на паузе (Ц06).
     // Другие формы, в том числе слово чужого языка, остаются на толкование модели через resume_goal.
@@ -177,11 +177,11 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
     return undefined;
   });
 
-  pi.on("message_start", ({ message }) => {
+  pi.on("message_start", ({ message }, ctx) => {
     if (message.role !== "user") return;
     const content = message.content;
     session.noteUserMessage(typeof content === "string" ? content
-      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null);
+      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null, ctx.sessionManager.getSessionId());
   });
 
   pi.on("before_agent_start", async (event) => {

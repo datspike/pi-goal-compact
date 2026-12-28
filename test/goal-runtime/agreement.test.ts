@@ -69,47 +69,108 @@ test("правка цели принимается только после ре�
   await harness.runTool("amend_goal", { amendment_id: applied.details.amendment_id }, undefined, { ownerReply: false });
 });
 
-test("проверенная команда Capri открывает одну поправку только после доставки", async () => {
-  const harness = await setup();
-  const goalId = (await read(harness)).goal!.goalId;
-  const amendment = { amendment: "Добавить разбивку по регионам.", agreement: { ...AGREEMENT, owner_wants: "Собрать отчёт о продажах с разбивкой по регионам." } };
-  const text = "Добавь разбивку по регионам.";
-  await harness.emit("input", { type: "input", text, source: "extension" });
-  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /настоящий ответ владельца/);
-  assert.equal((await read(harness)).goal!.agreement!.revision, 1);
-
-  harness.onBusEvent("pi-goal-compact:claim-amendment", raw => {
-    const claim = raw as { sessionId: string; text: string; goalId: string; revision: number; accept(expiresAt: number): void };
-    assert.deepEqual([claim.sessionId, claim.text, claim.goalId, claim.revision], ["session", text, goalId, 1]);
-    claim.accept(Date.now() + 60_000);
+/** Подставляет только ответ Recall, ввод и момент доставки задаёт сам сценарий. */
+function connectCapri(h: Harness, ttl = 60_000): void {
+  h.onBusEvent("pi-goal-compact:claim-reply", raw => {
+    const claim = raw as { sessionId: string; accept(expiresAt: number): void };
+    assert.equal(claim.sessionId, "session");
+    claim.accept(Date.now() + ttl);
   });
-  await harness.emit("input", { type: "input", text, source: "extension" });
-  await assert.rejects(harness.runTool("amend_goal", amendment, undefined, { ownerReply: false }), /approval/);
-  await harness.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
-  await harness.emit("session_compact", sessionCompactEvent());
-  await harness.runTool("amend_goal", amendment, undefined, { ownerReply: false });
-  const amended = await read(harness);
+}
+
+async function deliver(h: Harness, text: string): Promise<void> {
+  await h.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
+}
+
+const change = { amendment: "Добавить разбивку по регионам.", agreement: { ...AGREEMENT, owner_wants: "Собрать отчёт о продажах с разбивкой по регионам." } };
+const noExtraReply = { ownerReply: false };
+const fromCapri = { type: "input", text: "Добавь разбивку по регионам.", source: "extension" } as const;
+
+test("поручение Capri открывает одну поправку только после доставки, в том числе после продвижения ветки и сжатия", async () => {
+  const h = await setup();
+  connectCapri(h);
+  h.entries.push({ type: "session_info", id: "next", parentId: h.entries.at(-1)!.id, timestamp: new Date().toISOString(), name: "Отчёт" });
+  await h.emit("input", fromCapri);
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  await deliver(h, fromCapri.text);
+  await h.emit("session_compact", sessionCompactEvent());
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+  const amended = await read(h);
   assert.equal(amended.goal!.agreement!.revision, 2);
   assert.match(amended.goal!.agreement!.ownerWants, /по регионам/);
-  await assert.rejects(harness.runTool("amend_goal", { ...amendment, amendment: "Вторая правка" }, undefined, { ownerReply: false }), /approval/);
+  await assert.rejects(h.runTool("amend_goal", { ...change, amendment: "Вторая правка" }, undefined, noExtraReply), /настоящий ответ владельца/);
 });
 
-for (const variant of ["истечение", "другой текст", "перезагрузка", "смена ветки", "пауза", "другая реплика", "старый ответ"] as const) {
+for (const variant of ["истечение", "другой текст", "перезагрузка", "смена ветки", "пауза", "другая реплика", "старый ответ", "очередь", "конец хода"] as const) {
   test(`поправка через пульт отклоняется: ${variant}`, async () => {
     const h = await setup();
-    const text = "capri-send:approved";
+    if (variant === "очередь") h.setPendingMessages(true);
     if (variant === "старый ответ") await ownerSays(h, "old", "Как дела?");
-    else h.onBusEvent("pi-goal-compact:claim-amendment", raw => {
-      (raw as { accept(expiresAt: number): void }).accept(Date.now() + (variant === "истечение" ? -1 : 60000));
-    });
-    await h.emit("input", { type: "input", text, source: "extension" });
-    await h.emit("message_start", { type: "message_start", message: { role: "user", content: variant === "другой текст" ? "Нет" : text, timestamp: Date.now() } });
+    else connectCapri(h, variant === "истечение" ? -1 : 60_000);
+    await h.emit("input", fromCapri);
+    await deliver(h, variant === "другой текст" ? "Нет" : fromCapri.text);
     if (variant === "перезагрузка") await h.reloadSession("reload");
     if (variant === "смена ветки") await h.emit("session_tree", { type: "session_tree" });
     if (variant === "пауза") await h.runCommand("pause");
-    if (variant === "другая реплика") await h.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
-    await assert.rejects(h.runTool("amend_goal", { amendment: text, agreement: AGREEMENT }, undefined, { ownerReply: false }), /approval/);
+    if (variant === "другая реплика") await deliver(h, fromCapri.text);
+    if (variant === "конец хода") await endRun(h);
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
     assert.equal(h.snapshot().goal?.agreement?.revision, 1);
+  });
+}
+
+for (const variant of ["ветка", "цель", "редакция"] as const) {
+  test(`между отправкой и доставкой сменилась ${variant}: агент получает поручение в текущей работе`, async () => {
+    const h = await setup();
+    connectCapri(h);
+    if (variant === "редакция") await h.runTool("amend_goal", { ...change, amendment: "Уточнить срок" });
+    if (variant === "цель") await h.runTool("create_goal", { objective: "Новая цель", replace_existing: true, agreement: AGREEMENT, self_decided: [] });
+    await h.emit("input", fromCapri);
+    if (variant === "ветка") await h.emit("session_tree", { type: "session_tree" });
+    await deliver(h, fromCapri.text);
+    await h.runTool("amend_goal", change, undefined, noExtraReply);
+    assert.equal(h.snapshot().goal?.agreement?.revision, variant === "редакция" ? 3 : 2);
+  });
+}
+
+test("вторая команда в очереди Pi не затирает первую и не расходуется вместе с ней", async () => {
+  const h = await setup();
+  connectCapri(h);
+  await h.emit("input", fromCapri);
+  h.setPendingMessages(true);
+  await h.emit("input", { ...fromCapri, text: "Теперь ещё по каналам" });
+  await deliver(h, fromCapri.text);
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+  const second = { ...change, amendment: "Добавить каналы" };
+  await assert.rejects(h.runTool("amend_goal", second, undefined, noExtraReply), /настоящий ответ владельца/);
+  await deliver(h, "Теперь ещё по каналам");
+  await h.runTool("amend_goal", second, undefined, noExtraReply);
+  assert.equal(h.snapshot().goal?.agreement?.revision, 3);
+});
+
+test("явная команда Capri разрешает заменить цель, но не изменить следом новую", async () => {
+  const h = await setup();
+  connectCapri(h);
+  const text = "Замени цель";
+  await h.emit("input", { ...fromCapri, text });
+  await deliver(h, text);
+  await h.runTool("create_goal", { objective: "Новая цель", replace_existing: true, agreement: AGREEMENT, self_decided: [] }, undefined, noExtraReply);
+  assert.equal(h.snapshot().goal?.objective, "Новая цель");
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+});
+
+for (const duplicate of [true, false]) {
+  test(`после ${duplicate ? "повтора" : "ошибки договора"} нельзя подставить другую поправку`, async () => {
+    const h = await setup();
+    if (duplicate) await h.runTool("amend_goal", change);
+    connectCapri(h);
+    await h.emit("input", fromCapri);
+    await deliver(h, fromCapri.text);
+    if (duplicate) await h.runTool("amend_goal", change, undefined, noExtraReply);
+    else await assert.rejects(h.runTool("amend_goal", { ...change, agreement: { ...AGREEMENT, owner_wants: " ".repeat(2) } }, undefined, noExtraReply));
+    await assert.rejects(h.runTool("amend_goal", { ...change, amendment: "Вторая правка" }, undefined, noExtraReply), /настоящий ответ владельца/);
+    if (!duplicate) await h.runTool("amend_goal", change, undefined, noExtraReply);
+    assert.equal(h.snapshot().goal?.agreement?.revision, 2);
   });
 }
 

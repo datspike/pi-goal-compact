@@ -90,7 +90,7 @@ Without a goal the model is offered only `create_goal`; `checkpoint_compact_cont
 | `update_goal` | Close the goal with a verification text |
 | `checkpoint_compact_continue` | Save a checkpoint, compact context and continue the same task |
 
-A Capri MCP message arrives as `steer`: it joins a busy turn or starts a new one when idle. An ordinary message can clarify the plan but cannot amend the agreement. One amendment to an active goal needs an `approval` from a trusted owner channel for this exact text and revision. Otherwise, confirm in Pi or answer `ask_user`. An amendment grant cannot resume a paused goal, confirm Self-decided items or replace an unfinished goal. Replacement requires a fresh owner reply.
+An authorized Capri MCP command arrives as `steer`: it joins a busy turn or starts a new one when idle. It is an owner instruction to the agent in that session. Even if the branch or agreement has changed, the agent decides how to act: adjust the plan, amend the agreement or replace the goal on explicit request. No second confirmation is needed. Delivery alone does not resume a paused goal or answer `ask_user`.
 
 ### Switch models after compaction
 

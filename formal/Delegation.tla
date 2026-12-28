@@ -1,23 +1,29 @@
 ---------------------------- MODULE Delegation ----------------------------
-(* Одна отправка. Выход из send не означает, что Pi уже вызвал input. *)
+EXTENDS Sequences, Naturals
+(* Два сообщения. Возврат send не отменяет полномочие до input.
+   Номер в очереди обозначает конкретный текст, а не позицию ветки. *)
 CONSTANT Bug
-VARIABLES phase, approved, valid, permit, bad
-vars == <<phase, approved, valid, permit, bad>>
-Init == /\ phase = "send" /\ approved \in BOOLEAN /\ valid = TRUE /\ permit = FALSE /\ bad = FALSE
+VARIABLES phase, capri, valid, pending, bad
+vars == <<phase, capri, valid, pending, bad>>
+Init == /\ phase = "send" /\ capri \in BOOLEAN /\ valid = TRUE /\ pending = <<>> /\ bad = FALSE
 Next ==
   \/ /\ phase = "send" /\ phase' = "returned"
-     /\ UNCHANGED <<approved, valid, permit, bad>>
+     /\ UNCHANGED <<capri, valid, pending, bad>>
   \/ /\ phase \in {"send","returned"} /\ phase' = "queued"
-     /\ permit' = (approved /\ valid /\ (phase = "send" \/ Bug # "cancelEarly"))
-     /\ UNCHANGED <<approved, valid, bad>>
-  \/ /\ phase = "queued" /\ phase' = "visible"
-     /\ bad' = (valid /\ approved /\ ~permit)
-     /\ UNCHANGED <<approved, valid, permit>>
-  \/ /\ valid /\ valid' = FALSE /\ permit' = (permit /\ Bug = "retain")
-     /\ UNCHANGED <<phase, approved, bad>>
-  \/ /\ phase = "visible" /\ permit /\ phase' = "used" /\ permit' = FALSE
-     /\ bad' = (bad \/ ~valid \/ ~approved)
-     /\ UNCHANGED <<approved, valid>>
+     /\ pending' = IF (capri \/ Bug = "trustAny") /\ valid /\ (phase = "send" \/ Bug # "cancelEarly")
+                   THEN <<1>> ELSE <<>>
+     /\ UNCHANGED <<capri, valid, bad>>
+  \/ /\ phase = "queued" /\ capri /\ valid /\ phase' = "burst"
+     /\ pending' = IF Bug = "overwrite" THEN <<2>> ELSE Append(pending, 2)
+     /\ UNCHANGED <<capri, valid, bad>>
+  \/ /\ valid /\ valid' = FALSE /\ pending' = IF Bug = "retain" THEN pending ELSE <<>>
+     /\ UNCHANGED <<phase, capri, bad>>
+  \/ /\ phase \in {"queued","burst","second"}
+     /\ phase' = IF phase = "burst" THEN "second" ELSE "done"
+     /\ LET matches == IF pending = <<>> THEN FALSE ELSE Head(pending) = (IF phase = "second" THEN 2 ELSE 1)
+        IN bad' = (bad \/ (matches # (valid /\ capri)))
+     /\ pending' = IF pending = <<>> THEN <<>> ELSE Tail(pending)
+     /\ UNCHANGED <<capri, valid>>
 Spec == Init /\ [][Next]_vars
 Delivery == ~bad
 =============================================================================

@@ -20,12 +20,12 @@ for (const scenario of ['matching', 'wrong-goal', 'wrong-text', 'cancelled', 'un
   });
 }
 
-test('обычная команда Capri не меняет договор под видом ответа из пульта', async () => {
+test('старое событие с префиксом Capri не меняет договор под видом ответа из пульта', async () => {
   const h = createRuntimeHarness();
   await h.runCommand('Проверить продолжение');
   const goalId = h.snapshot().goal!.goalId;
   const text = 'Да, добавляю разбивку по регионам.';
   h.emitBusEvent('pi-recall:goal-reply', { goalId, text, commandId: 'capri-send:wait-req' });
   await h.emit('input', { type: 'input', source: 'extension', text, images: [] });
-  await assert.rejects(h.runTool('amend_goal', { amendment: text, agreement: { owner_wants: 'Собрать отчёт с разбивкой.', done_when: 'Отчёт сходится.' } }, undefined, { ownerReply: false }), /approval/);
+  await assert.rejects(h.runTool('amend_goal', { amendment: text, agreement: { owner_wants: 'Собрать отчёт с разбивкой.', done_when: 'Отчёт сходится.' } }, undefined, { ownerReply: false }), /настоящий ответ владельца/);
 });
