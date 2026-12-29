@@ -21,6 +21,20 @@ async function setup() {
   return h;
 }
 
+for (const streamingBehavior of ["steer", "followUp"] as const) {
+  test(`ожидание решения не снимает ещё не доставленный ${streamingBehavior}`, async () => {
+    const h = await setup();
+    const text = "Выбираю первый вариант";
+    const seen = () => reconstructGoalReportState(h.entries, h.snapshot().goal!.goalId).hasUserReplySinceAwaiting;
+    await h.emit("input", { type: "input", source: "interactive", text, streamingBehavior });
+    assert.notEqual(seen(), true);
+    await h.emit("message_start", { type: "message_start", message: { role: "user", content: text, timestamp: Date.now() } });
+    assert.equal(seen(), true);
+    const result = await h.runTool("report_goal_progress", working) as { details: { state: { awaitingUser: boolean } } };
+    assert.equal(result.details.state.awaitingUser, false);
+  });
+}
+
 async function answerTurn(h: ReturnType<typeof createRuntimeHarness>, result: unknown = answer) {
   await h.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 1 });
   await h.emit("turn_end", { type: "turn_end", turnIndex: 0, message: questionTurn, toolResults: [result] });

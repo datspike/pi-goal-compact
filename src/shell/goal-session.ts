@@ -107,7 +107,10 @@ export function createGoalSession(pi: ExtensionAPI) {
   type PendingInput = { text: string; sessionId: string; queuedOwner?: boolean; untrusted?: boolean; capriExpiresAt?: number };
   const steering: PendingInput[] = [];
   const followUps: PendingInput[] = [];
-  const resetQueue = (): void => { steering.length = 0; followUps.length = 0; };
+  // Если начало очереди пропущено, Pi всё ещё сообщает момент её опустошения.
+  // Только последнюю наблюдавшуюся реплику можно опознать на этой границе.
+  let unknownTail: (PendingInput & { since: number }) | undefined;
+  const resetQueue = (): void => { steering.length = 0; followUps.length = 0; unknownTail = undefined; };
   let delegated: { amendment?: string } | null = null;
   let ownerReplySeq = 0;
   let ownerReplySeqAtGoalChange = 0;
@@ -737,9 +740,13 @@ export function createGoalSession(pi: ExtensionAPI) {
    * Учитываем и обычный ввод: одинаковый текст не делает соседние сообщения равноправными.
    */
   const trackInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, behavior?: "steer" | "followUp"): PendingInput | undefined => {
-    if (!ctx.hasPendingMessages()) resetQueue();
-    else if (!steering.length && !followUps.length) return undefined; // Начало очереди не наблюдали.
     const input: PendingInput = { text, sessionId: ctx.sessionManager.getSessionId() };
+    if (!ctx.hasPendingMessages()) resetQueue();
+    else if (!steering.length && !followUps.length) {
+      unknownTail = !fromExtension && behavior && !text.startsWith("/")
+        ? { ...input, since: Date.now() } : undefined;
+      return unknownTail;
+    }
     (behavior === "followUp" ? followUps : steering).push(input);
     if (!fromExtension) return input;
     let open = true;
@@ -755,6 +762,14 @@ export function createGoalSession(pi: ExtensionAPI) {
     return input;
   };
 
+  const acceptDirectReply = (): void => {
+    const goal = getGoal();
+    userInputGeneration++;
+    userInstructionGoalId = goal?.goalId ?? null;
+    noteOwnerReply();
+    reports.noteOrdinaryUserInput(goal);
+  };
+
   /** Ввод владельца или пульта. Поручение Capri начнёт действовать при показе сообщения агенту. */
   const noteInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, behavior?: "steer" | "followUp"): void => {
     const input = trackInput(text, fromExtension, ctx, behavior);
@@ -764,14 +779,16 @@ export function createGoalSession(pi: ExtensionAPI) {
     if (!fromExtension) {
       delegated = null;
       hooks.invalidateExternalRetry();
+      // До доставки нельзя ни тратить ответ на договор, ни снимать ожидание.
+      if (!text.startsWith("/")) {
+        if (!behavior) acceptDirectReply();
+        else if (input) input.queuedOwner = true;
+        return;
+      }
       userInputGeneration++;
-      userInstructionGoalId = instructionFor(goal);
-      // Во время ожидания ответа модели Pi уже принял текст, но текущий
-      // вызов ещё не видел его и может создать цель или изменить договор.
-      if (behavior && !text.startsWith("/")) {
-        if (input) input.queuedOwner = true;
-      } else if (!text.startsWith("/") || isSlashWorkflow(text)) noteOwnerReply();
-      if (!isSlashWorkflow(text)) reports.noteOrdinaryUserInput(goal);
+      userInstructionGoalId = null;
+      if (isSlashWorkflow(text)) noteOwnerReply();
+      else reports.noteOrdinaryUserInput(goal);
       return;
     }
     // Посторонний ввод не наследует даже неиспользованный ответ владельца.
@@ -903,8 +920,19 @@ export function createGoalSession(pi: ExtensionAPI) {
     noteInput,
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
-    noteUserMessage(text: string | null, sessionId: string): void {
-      const pending = steering.shift() ?? followUps.shift();
+    noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean): boolean | void {
+      let pending = steering.shift() ?? followUps.shift();
+      if (unknownTail && more && unknownTail.text === text && timestamp >= unknownTail.since) {
+        // Пока в Pi есть другие сообщения, этот текст уже мог быть нашим
+        // steer перед старым followUp. Не переносим право на его двойника.
+        unknownTail = undefined;
+      }
+      if (unknownTail && !more) {
+        // Pi убирает текст из очереди перед message_start. Старая реплика
+        // с тем же текстом не подходит, пока наша ещё ждёт или метка старше.
+        if (timestamp >= unknownTail.since) pending = unknownTail;
+        unknownTail = undefined;
+      }
       if (delegated) ownerTurnOpen = false;
       delegated = null;
       if (!pending) return;
@@ -913,8 +941,8 @@ export function createGoalSession(pi: ExtensionAPI) {
         return;
       }
       if (pending.queuedOwner) {
-        noteOwnerReply();
-        return;
+        acceptDirectReply();
+        return true;
       }
       // Оба ввода могли стоять в очереди до показа первого сообщения.
       if (pending.untrusted) {

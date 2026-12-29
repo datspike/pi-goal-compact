@@ -160,6 +160,12 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   pi.on("session_start", async (_event, ctx) => { await reload(ctx); refreshToolRules(); syncGoalTools(true); });
   pi.on("session_tree", async (_event, ctx) => { await reload(ctx, true); refreshToolRules(); syncGoalTools(true); });
 
+  const resumeOnWord = async (text: string, ctx: ExtensionContext) => {
+    if (text.trim().toLowerCase() !== say("продолжи", "continue") || session.getGoal()?.status !== "paused") return;
+    const resumed = await session.resumeGoal(ctx);
+    if (!resumed.ok && ctx.hasUI) ctx.ui.notify(resumed.message, "warning");
+  };
+
   pi.on("input", async (event, ctx) => {
     // Слово владельца снимает накопленные попытки восстановления после ошибок.
     if (event.source !== "extension") {
@@ -170,18 +176,18 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
     if (event.source !== "extension") session.status.refreshUi(ctx);
     // Одно слово «продолжи» (в английском варианте — «continue») — явное разрешение возобновить цель на паузе (Ц06).
     // Другие формы, в том числе слово чужого языка, остаются на толкование модели через resume_goal.
-    if (event.source !== "extension" && event.text.trim().toLowerCase() === say("продолжи", "continue") && session.getGoal()?.status === "paused") {
-      const resumed = await session.resumeGoal(ctx);
-      if (!resumed.ok && ctx.hasUI) ctx.ui.notify(resumed.message, "warning");
-    }
+    if (event.source !== "extension" && !event.streamingBehavior) await resumeOnWord(event.text, ctx);
     return undefined;
   });
 
-  pi.on("message_start", ({ message }, ctx) => {
+  pi.on("message_start", async ({ message }, ctx) => {
     if (message.role !== "user") return;
     const content = message.content;
-    session.noteUserMessage(typeof content === "string" ? content
-      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null, ctx.sessionManager.getSessionId());
+    const text = typeof content === "string" ? content
+      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null;
+    if (session.noteUserMessage(text, ctx.sessionManager.getSessionId(), message.timestamp, ctx.hasPendingMessages()) && text) {
+      await resumeOnWord(text, ctx);
+    }
   });
 
   pi.on("before_agent_start", async (event) => {

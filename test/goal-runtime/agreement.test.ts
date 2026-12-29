@@ -134,6 +134,28 @@ for (const variant of ["ветка", "цель", "редакция"] as const) {
 }
 
 for (const streamingBehavior of ["steer", "followUp"] as const) {
+  test(`последний ${streamingBehavior} владельца после неизвестного начала очереди`, async () => {
+    const h = await setup();
+    h.setPendingMessages(true);
+    await h.emit("input", { ...fromCapri, source: "interactive", streamingBehavior });
+    await h.emit("message_start", { type: "message_start", message: { role: "user", content: fromCapri.text, timestamp: 1 } });
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+    h.setPendingMessages(false);
+    await deliver(h, fromCapri.text);
+    await h.runTool("amend_goal", change, undefined, noExtraReply);
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  });
+
+  test(`при неизвестном начале очереди не передаём право с ${streamingBehavior} на неразличимый дубль`, async () => {
+    const h = await setup();
+    h.setPendingMessages(true);
+    await h.emit("input", { ...fromCapri, source: "interactive", streamingBehavior });
+    await deliver(h, fromCapri.text);
+    h.setPendingMessages(false);
+    await deliver(h, fromCapri.text);
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  });
+
   test(`реплика ${streamingBehavior} во время создания цели не расходуется до доставки`, async () => {
     const h = createRuntimeHarness({ idle: false });
     const text = "Добавить разбивку по регионам.";

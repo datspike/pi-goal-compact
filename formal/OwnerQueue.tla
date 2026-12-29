@@ -10,9 +10,10 @@ Next ==
   \/ /\ phase = "typing" /\ phase' = "queued"
      /\ fresh' = (fresh \/ Bug = "early")
   \/ /\ phase = "queued" /\ phase' = "changed" /\ fresh' = FALSE
-  \/ /\ phase \in {"queued", "changed"} /\ phase' = "delivered"
+  \/ /\ phase = "queued" /\ phase' = "older" /\ fresh' = (Bug = "sameText")
+  \/ /\ phase \in {"queued", "changed", "older"} /\ phase' = "delivered"
      /\ fresh' = IF Bug = "lost" THEN fresh ELSE TRUE
   \/ /\ phase = "delivered" /\ fresh /\ phase' = "used" /\ fresh' = FALSE
 Spec == Init /\ [][Next]_vars
-Delivered == (phase = "queued" => ~fresh) /\ (phase = "delivered" => fresh) /\ (phase = "used" => ~fresh)
+Delivered == (phase \in {"queued", "older"} => ~fresh) /\ (phase = "delivered" => fresh) /\ (phase = "used" => ~fresh)
 =============================================================================
