@@ -276,6 +276,44 @@ test("compaction with unchanged paused goal appends no new entry", async () => {
   assert.equal(countGoalSetEntries(harness.entries, goalId), 2);
 });
 
+function activeGoalId(h: ReturnType<typeof createRuntimeHarness>, sessionId = "session") {
+  let answer: string | undefined;
+  h.emitBusEvent("pi-goal-compact:active-goal", { sessionId, accept(id: string) { answer = id; } });
+  return answer;
+}
+
+test("пауза и закрытие сессии скрывают номер цели от соседних расширений", async () => {
+  const h = createRuntimeHarness();
+  await h.reloadSession();
+  await h.runCommand("Собрать отчёт");
+  const id = h.snapshot().goal!.goalId;
+  assert.equal(activeGoalId(h), id);
+  await h.runCommand("pause");
+  assert.equal(activeGoalId(h), undefined);
+  await h.runCommand("resume");
+  assert.equal(activeGoalId(h), id);
+  await h.emit("session_shutdown", sessionShutdownEvent());
+  assert.equal(activeGoalId(h), undefined);
+});
+
+test("расширение получает только номер активной цели своей сессии до исчерпания бюджета", async () => {
+  const h = createRuntimeHarness();
+  const ask = (sessionId?: string) => activeGoalId(h, sessionId);
+  await h.reloadSession();
+  assert.equal(ask(), undefined);
+  await h.runTool("create_goal", { objective: "Проверка лимита", token_budget: 10 });
+  const id = h.snapshot().goal!.goalId;
+  assert.equal(ask(), id);
+  assert.equal(ask("другая сессия"), undefined);
+  await h.emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 1 });
+  await h.emit("turn_end", { type: "turn_end", turnIndex: 0, message: assistantMessage("stop", { input: 8, output: 3 }), toolResults: [] });
+  assert.equal(h.snapshot().goal?.status, "budgetLimited");
+  assert.equal(countGoalUsageEntries(h.entries, id), 1);
+  assert.equal(ask(), undefined);
+  await h.reloadSession("reload");
+  assert.equal(ask(), undefined);
+});
+
 test("compaction with unchanged budgetLimited goal appends no new entry", async () => {
   const originalNow = Date.now;
   let now = 1_000;

@@ -148,10 +148,22 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
     session.markRun(false);
     activeToolCalls.clear();
   };
+  // Запрос соседнего расширения обслуживает только уже загруженная сессия.
+  let loadedSessionId: string | undefined;
+  pi.events.on("pi-goal-compact:active-goal", raw => {
+    if (!loadedSessionId || !raw || typeof raw !== "object") return;
+    const { sessionId, accept } = raw as { sessionId?: unknown; accept?: unknown };
+    if (sessionId !== loadedSessionId || typeof accept !== "function" || session.hasUnconfirmedWrite()) return;
+    const goal = session.getGoal();
+    if (goal?.status === "active") accept(goal.goalId);
+  });
+
   const reload = async (ctx: ExtensionContext, sameSessionTree = false): Promise<void> => {
+    loadedSessionId = undefined;
     resetRun();
     session.status.setActivity(null, { refresh: false });
     await session.reloadFromSession(ctx, sameSessionTree);
+    loadedSessionId = ctx.sessionManager.getSessionId();
     session.accountingState.activeGoalId = null;
     session.accountingState.lastAccountedAt = null;
     session.accountingState.waiting = false;
@@ -369,6 +381,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    loadedSessionId = undefined;
     resetRun();
     session.endUserTurn();
     session.accounting.accountProgress(ctx, false, 0, true);
