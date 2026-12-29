@@ -1,3 +1,4 @@
+import { slashWorkflow, workflowDelivery } from "./input.js";
 import { language, say } from "../language.js";
 import { createHash } from "node:crypto";
 
@@ -104,7 +105,7 @@ export function createGoalSession(pi: ExtensionAPI) {
   // Настоящие реплики владельца для правки цели (Д8) и состояния пунктов «Решаю сам» (Д4):
   // сообщение владельца, ответ `ask_user`, принятый ответ из Recall. После перезагрузки счёт
   // начинается заново — правка и подтверждение ждут новую реплику.
-  type PendingInput = { text: string; sessionId: string; images?: number; queuedOwner?: boolean; untrusted?: boolean; capriExpiresAt?: number };
+  type PendingInput = { text: string; sessionId: string; images?: number; queuedOwner?: boolean; workflow?: (text: string) => boolean; untrusted?: boolean; capriExpiresAt?: number };
   const steering: PendingInput[] = [];
   const followUps: PendingInput[] = [];
   // Если начало очереди пропущено, Pi всё ещё сообщает момент её опустошения.
@@ -726,14 +727,10 @@ export function createGoalSession(pi: ExtensionAPI) {
   };
 
   /** Слэш-шаблон промпта или навыка — не реплика владельца о цели. */
-  const isSlashWorkflow = (text: string): boolean => {
-    if (!text.startsWith("/")) return false;
-    const commands = pi.getCommands();
-    const prompt = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
-    if (prompt && commands.some((command) => command.name === prompt[1] && command.source === "prompt")) return true;
-    const skill = /^\/([^ ]+)(?: ([\s\S]*))?$/.exec(text);
-    return skill !== null && commands.some((command) => command.name === skill[1] && command.source === "skill");
-  };
+  const isSlashWorkflow = (text: string): boolean => Boolean(slashWorkflow(pi, text));
+
+  const matches = (pending: PendingInput, text: string | null): boolean =>
+    text !== null && (pending.workflow ? pending.workflow(text) : pending.text === text);
 
   /**
    * В Pi steer идёт перед followUp, а внутри каждой очереди сообщения идут по порядку.
@@ -743,7 +740,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     const input: PendingInput = { text, sessionId: ctx.sessionManager.getSessionId() };
     if (!ctx.hasPendingMessages()) resetQueue();
     else if (!steering.length && !followUps.length) {
-      unknownTail = !fromExtension && behavior && !text.startsWith("/")
+      unknownTail = !fromExtension && behavior
         ? { ...input, since: Date.now() } : undefined;
       return unknownTail;
     }
@@ -770,10 +767,10 @@ export function createGoalSession(pi: ExtensionAPI) {
     reports.noteOrdinaryUserInput(goal);
   };
 
-  const acceptSlashInput = (text: string): void => {
+  const acceptSlashInput = (workflow: boolean): void => {
     userInputGeneration++;
     userInstructionGoalId = null;
-    if (isSlashWorkflow(text)) noteOwnerReply();
+    if (workflow) noteOwnerReply();
     else reports.noteOrdinaryUserInput(getGoal());
   };
 
@@ -788,12 +785,14 @@ export function createGoalSession(pi: ExtensionAPI) {
       delegated = null;
       hooks.invalidateExternalRetry();
       // До доставки нельзя ни тратить ответ на договор, ни снимать ожидание.
-      if (source === "rpc" || (behavior && !text.startsWith("/"))) {
+      if (source === "rpc" || behavior) {
         if (input) {
+          const command = slashWorkflow(pi, text);
+          if (command) input.workflow = workflowDelivery(command, text);
           input.queuedOwner = true;
           input.images = images?.length ?? 0;
         }
-      } else if (text.startsWith("/")) acceptSlashInput(text);
+      } else if (text.startsWith("/")) acceptSlashInput(isSlashWorkflow(text));
       else acceptDirectReply();
       return;
     }
@@ -928,7 +927,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     // не должен воспользоваться поручением, которого агент ещё не видел.
     noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean, images: number): boolean | void {
       let pending = steering.shift() ?? followUps.shift();
-      if (unknownTail && more && unknownTail.text === text && timestamp >= unknownTail.since) {
+      if (unknownTail && more && matches(unknownTail, text) && timestamp >= unknownTail.since) {
         // Пока в Pi есть другие сообщения, этот текст уже мог быть нашим
         // steer перед старым followUp. Не переносим право на его двойника.
         unknownTail = undefined;
@@ -942,12 +941,12 @@ export function createGoalSession(pi: ExtensionAPI) {
       if (delegated) ownerTurnOpen = false;
       delegated = null;
       if (!pending) return;
-      if (pending.sessionId !== sessionId || pending.text !== text || (pending.images ?? 0) !== images) {
+      if (pending.sessionId !== sessionId || !matches(pending, text) || (pending.images ?? 0) !== images) {
         resetQueue();
         return;
       }
       if (pending.queuedOwner) {
-        if (text.startsWith("/")) return acceptSlashInput(text);
+        if (pending.text.startsWith("/")) return acceptSlashInput(Boolean(pending.workflow));
         acceptDirectReply();
         return true;
       }

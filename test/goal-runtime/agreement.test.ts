@@ -86,6 +86,53 @@ const change = { amendment: "Добавить разбивку по регион
 const noExtraReply = { ownerReply: false };
 const fromCapri = { type: "input", text: "Добавь разбивку по регионам.", source: "extension" } as const;
 
+for (const source of ["interactive", "rpc"] as const) {
+  for (const streamingBehavior of ["steer", "followUp"] as const) {
+    test(`шаблон и навык из ${source} действуют только после доставки ${streamingBehavior}`, async t => {
+      const root = await mkdtemp(join(tmpdir(), "pi-queue-"));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const path = join(root, "group.md");
+      await writeFile(path, "---\ndescription: Группы\n---\nРазбивка: $1 / $2");
+      const sourceInfo = { path, source: "local", scope: "user", origin: "top-level" } as const;
+      const h = createRuntimeHarness({ idle: false, commands: [
+        { name: "group", source: "prompt", sourceInfo },
+        { name: "skill:check", source: "skill", sourceInfo },
+      ] });
+      await h.runTool("create_goal", { objective: "Продажи", agreement: AGREEMENT, self_decided: [] });
+      // Повтор текста уже применённой поправки идемпотентен и права на новую не расходует.
+      let revision = 1;
+      const amend = () => h.runTool("amend_goal", { ...change, amendment: `Добавь группу ${revision + 1}.` }, undefined, noExtraReply);
+      const reject = () => assert.rejects(amend(), /настоящий ответ владельца/);
+      const accept = async () => {
+        await amend();
+        assert.equal((await read(h)).goal?.agreement?.revision, ++revision);
+      };
+      for (const [text, expanded] of [
+        ['/group "по районам" C', "Разбивка: по районам / C"],
+        ["/skill:check проверь", `<skill name="check" location="${path}">\nПроверка\n</skill>\n\nпроверь`],
+      ] as const) {
+        const input = { type: "input", source, streamingBehavior, text } as const;
+        await h.emit("input", input);
+        await reject();
+        await deliver(h, expanded + " другое");
+        await reject();
+        await h.emit("input", input);
+        await deliver(h, expanded);
+        await accept();
+        await reject();
+        h.setPendingMessages(true);
+        await h.emit("input", input);
+        await deliver(h, "Раньше в очереди");
+        await reject();
+        h.setPendingMessages(false);
+        await deliver(h, expanded);
+        await accept();
+        await reject();
+      }
+    });
+  }
+}
+
 test("отклонённый RPC без режима очереди не разрешает поправку и не занимает место в очереди", async () => {
   const h = await setup();
   h.setIdle(false);

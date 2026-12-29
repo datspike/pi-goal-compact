@@ -870,6 +870,23 @@ test("duplicate legacy suppress does not reset the durable turn cadence after re
   assert.equal(reportDueReason(state, goal, 200), "periodic_turns");
 });
 
+test("неизвестная команда из очереди не снимает ожидание решения до доставки", async () => {
+  const h = createRuntimeHarness();
+  await h.runCommand("ship reports");
+  await h.runTool("report_goal_progress", {
+    action: "publish", status: "awaiting_user", phase: "Выбор", nextStep: "Жду решения.", needUser: "Какую группу взять?",
+  });
+  const input = { type: "input", text: "/районы", source: "interactive", streamingBehavior: "steer" } as const;
+  const answered = () => h.entries.some(entry => entry.type === "custom" && entry.customType === GOAL_PROGRESS_ENTRY_TYPE &&
+    (entry.data as GoalReportEntry).kind === "user_input");
+  await h.emit("input", input);
+  assert.equal(answered(), false);
+  await h.emit("message_start", { type: "message_start", message: { role: "user", content: input.text, timestamp: Date.now() } });
+  assert.equal(answered(), true);
+  const report = await h.runTool("report_goal_progress", reportParams()) as { details: { state: { awaitingUser: boolean } } };
+  assert.equal(report.details.state.awaitingUser, false);
+});
+
 test("slash workflow recognition mirrors skill SDK parsing before recording an awaiting_user decision", async () => {
   const commands = [
     { name: "skill:plan", source: "skill" as const, sourceInfo: { path: "/skills/plan/SKILL.md", source: "skill" as const, scope: "user" as const, origin: "top-level" as const } },
