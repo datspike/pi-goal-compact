@@ -20,7 +20,7 @@ const JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla
 const JAR_SHA256 = "e1f11b75c4b5bc4478ba0ac5cb6ae28e40a01b0016bc33e0aa97da22dfdbcd7f";
 
 interface Run {
-  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "Delegation" | "OwnerQueue";
+  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "Delegation" | "OwnerQueue" | "Brief";
   bug: string;
   /** Имя нарушенного свойства или null для исправной модели. */
   expect: string | null;
@@ -28,6 +28,11 @@ interface Run {
 }
 
 export const RUNS: readonly Run[] = [
+  { model: "Brief", bug: "none", expect: null, meaning: "готовая фоновая передача" },
+  { model: "Brief", bug: "waitAtCut", expect: "P30_NoWait", meaning: "ожидание наблюдателя при сжатии" },
+  { model: "Brief", bug: "ignoreChange", expect: "P31_OnlyCovered", meaning: "сводка после отзыва полномочий" },
+  { model: "Brief", bug: "skipGap", expect: "P31_OnlyCovered", meaning: "пропуск между сводкой и хвостом" },
+  { model: "Brief", bug: "planDropsBrief", expect: "P33_UseReady", meaning: "обновление плана вытеснило готовую историю" },
   { model: "Continuation", bug: "none", expect: null, meaning: "исправная модель продолжения" },
   { model: "Continuation", bug: "noDedupe", expect: "P1_OneContinuation", meaning: "билет кладётся, хотя свежий уже есть" },
   { model: "Continuation", bug: "noHoldCheck", expect: "P2_HoldHolds", meaning: "ожидание владельца не останавливает продолжение" },
