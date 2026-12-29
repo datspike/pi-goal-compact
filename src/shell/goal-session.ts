@@ -108,6 +108,8 @@ export function createGoalSession(pi: ExtensionAPI) {
   type PendingInput = { text: string; sessionId: string; images?: number; queuedOwner?: boolean; workflow?: (text: string) => boolean; untrusted?: boolean; capriExpiresAt?: number };
   const steering: PendingInput[] = [];
   const followUps: PendingInput[] = [];
+  // Первый ввод запускает ход и не входит ни в одну из очередей Pi.
+  let openingInput: PendingInput | undefined;
   // Если начало очереди пропущено, Pi всё ещё сообщает момент её опустошения.
   // Только последнюю наблюдавшуюся реплику можно опознать на этой границе.
   let unknownTail: (PendingInput & { since: number }) | undefined;
@@ -251,7 +253,10 @@ export function createGoalSession(pi: ExtensionAPI) {
     userInstructionGoalId = null;
     userInputGeneration++;
     remoteInput = null;
-    if (!sameSessionTree) resetQueue();
+    if (!sameSessionTree) {
+      resetQueue();
+      openingInput = undefined;
+    }
     delegated = null;
     ownerReplySeq = 0;
     ownerReplySeqAtGoalChange = 0;
@@ -738,13 +743,15 @@ export function createGoalSession(pi: ExtensionAPI) {
    */
   const trackInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, behavior?: "steer" | "followUp"): PendingInput | undefined => {
     const input: PendingInput = { text, sessionId: ctx.sessionManager.getSessionId() };
-    if (!ctx.hasPendingMessages()) resetQueue();
-    else if (!steering.length && !followUps.length) {
+    const queued = ctx.hasPendingMessages();
+    if (!queued) resetQueue();
+    else if (!openingInput && !steering.length && !followUps.length) {
       unknownTail = !fromExtension && behavior
         ? { ...input, since: Date.now() } : undefined;
       return unknownTail;
     }
-    (behavior === "followUp" ? followUps : steering).push(input);
+    if (!queued && !behavior) openingInput = input;
+    else (behavior === "followUp" ? followUps : steering).push(input);
     if (!fromExtension) return input;
     let open = true;
     pi.events.emit("pi-goal-compact:claim-reply", {
@@ -896,7 +903,13 @@ export function createGoalSession(pi: ExtensionAPI) {
     },
     resetRecovery(): void { resetRecoveryMachine(recovery); },
     hasUnconfirmedWrite: () => unconfirmedWrite() !== null,
-    markRun(foreign: boolean): void { foreignRun = foreign; },
+    markRun(foreign: boolean, userRun?: boolean): void {
+      foreignRun = foreign;
+      if (userRun === false && openingInput) {
+        openingInput = undefined;
+        resetQueue();
+      }
+    },
     runIsForeign: () => foreignRun,
     /** Данные цели для текста продолжения: план, следующий шаг, удержания. */
     continuationSnapshot() {
@@ -926,13 +939,15 @@ export function createGoalSession(pi: ExtensionAPI) {
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
     noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean, images: number): boolean | void {
-      let pending = steering.shift() ?? followUps.shift();
-      if (unknownTail && more && matches(unknownTail, text) && timestamp >= unknownTail.since) {
+      const opening = openingInput;
+      openingInput = undefined;
+      let pending = opening ?? steering.shift() ?? followUps.shift();
+      if (!opening && unknownTail && more && matches(unknownTail, text) && timestamp >= unknownTail.since) {
         // Пока в Pi есть другие сообщения, этот текст уже мог быть нашим
         // steer перед старым followUp. Не переносим право на его двойника.
         unknownTail = undefined;
       }
-      if (unknownTail && !more) {
+      if (!opening && unknownTail && !more) {
         // Pi убирает текст из очереди перед message_start. Старая реплика
         // с тем же текстом не подходит, пока наша ещё ждёт или метка старше.
         if (timestamp >= unknownTail.since) pending = unknownTail;
@@ -974,7 +989,7 @@ export function createGoalSession(pi: ExtensionAPI) {
       hooks.invalidateExternalRetry();
     },
     /** Конец прогона: слово владельца относилось только к этому ходу. */
-    endUserTurn(): void { userInstructionGoalId = null; ownerTurnOpen = false; delegated = null; },
+    endUserTurn(): void { userInstructionGoalId = null; ownerTurnOpen = false; delegated = null; openingInput = undefined; },
     /** Ответ владельца на `ask_user` внутри прогона — тоже настоящая реплика. */
     noteOwnerAnswer: noteOwnerReply,
     hasFreshOwnerReply: () => ownerReplySeq > ownerReplySeqAtGoalChange || (delegated !== null && delegated.amendment === undefined),

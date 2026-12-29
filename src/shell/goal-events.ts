@@ -208,7 +208,7 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   pi.on("before_agent_start", async (event) => {
     // Команды /gc, /gr и другие меняют цель в простое; набор сверяется до первого запроса прогона.
     syncGoalTools(false);
-    session.markRun(isForeignRun(event));
+    session.markRun(isForeignRun(event), event.messageType === "user" || "prompt" in event);
     if (session.runIsForeign()) return undefined;
     // Напоминание об отчёте уходит в ход между вызовами инструментов, а не в системный промпт:
     // изменённый префикс сбросил бы кэш провайдера для всего запроса.

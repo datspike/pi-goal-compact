@@ -302,6 +302,46 @@ test("явная команда Capri разрешает заменить цел
   await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
 });
 
+for (const behavior of ["steer", "followUp"] as const) {
+  for (const trusted of [true, false]) {
+    test(`запуск от Capri не теряется перед ${behavior}: второй ввод ${trusted ? "от Capri" : "без полномочий"}`, async () => {
+      const h = await setup();
+      const text = "Замени цель";
+      let allowClaim = true;
+      h.onBusEvent("pi-goal-compact:claim-reply", raw => {
+        const claim = raw as { accept(expiresAt: number): void };
+        if (allowClaim) claim.accept(Date.now() + 60_000);
+      });
+      await h.emit("input", { ...fromCapri, text: trusted ? "Часть 1/2" : text });
+      allowClaim = trusted;
+      // Стартовое сообщение ещё не показано. В очереди Pi сообщений пока нет.
+      await h.emit("input", { ...fromCapri, text, streamingBehavior: behavior });
+      h.setPendingMessages(true);
+      await deliver(h, trusted ? "Часть 1/2" : text);
+      h.setPendingMessages(false);
+      await deliver(h, text);
+      const replace = () => h.runTool("create_goal", { objective: "Новая цель", replace_existing: true }, undefined, noExtraReply);
+      if (trusted) {
+        await replace();
+        assert.equal(h.snapshot().goal?.objective, "Новая цель");
+      } else await assert.rejects(replace(), /замены незавершённой/);
+    });
+  }
+}
+
+test("обычный запуск с тем же текстом не получает право следующего steer от Capri", async () => {
+  const h = await setup();
+  await h.emit("input", fromCapri);
+  connectCapri(h);
+  await h.emit("input", { ...fromCapri, streamingBehavior: "steer" });
+  h.setPendingMessages(true);
+  await deliver(h, fromCapri.text);
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  h.setPendingMessages(false);
+  await deliver(h, fromCapri.text);
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+});
+
 for (const duplicate of [true, false]) {
   test(`после ${duplicate ? "повтора" : "ошибки договора"} нельзя подставить другую поправку`, async () => {
     const h = await setup();

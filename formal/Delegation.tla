@@ -17,6 +17,10 @@ Next ==
      /\ pending' = IF Bug = "overwrite" THEN <<TRUE>>
                    ELSE IF ~capri /\ Bug = "dropMixed" THEN pending ELSE Append(pending, TRUE)
      /\ UNCHANGED <<capri, valid, bad>>
+  \/ /\ phase = "queued" /\ valid /\ phase' = "burst"
+     (* Первый ввод уже принят для запуска, но очередь Pi пока пуста. *)
+     /\ pending' = IF Bug = "clearOnEmpty" THEN <<TRUE>> ELSE Append(pending, TRUE)
+     /\ UNCHANGED <<capri, valid, bad>>
   \/ /\ valid /\ valid' = FALSE /\ pending' = IF Bug = "retain" THEN pending ELSE <<>>
      /\ UNCHANGED <<phase, capri, bad>>
   \/ /\ phase \in {"queued","burst","second"}
