@@ -86,6 +86,35 @@ const change = { amendment: "Добавить разбивку по регион
 const noExtraReply = { ownerReply: false };
 const fromCapri = { type: "input", text: "Добавь разбивку по регионам.", source: "extension" } as const;
 
+test("отклонённый RPC без режима очереди не разрешает поправку и не занимает место в очереди", async () => {
+  const h = await setup();
+  h.setIdle(false);
+  await h.emit("input", { ...fromCapri, source: "rpc", streamingBehavior: "followUp" });
+  h.setPendingMessages(true);
+  await h.emit("input", { type: "input", source: "rpc", text: "Не принято" });
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  h.setPendingMessages(false);
+  await deliver(h, fromCapri.text);
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+});
+
+test("доставка RPC с изображением сохраняет право на поправку", async () => {
+  const h = await setup();
+  const image = { type: "image", data: "AA==", mimeType: "image/png" } as const;
+  await h.emit("input", { ...fromCapri, source: "rpc", images: [image] });
+  await h.emit("message_start", { type: "message_start", message: { role: "user", timestamp: Date.now(),
+    content: [{ type: "text", text: fromCapri.text }, image] } });
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+});
+
+test("обычный RPC даёт право на поправку только после доставки", async () => {
+  const h = await setup();
+  await h.emit("input", { ...fromCapri, source: "rpc" });
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  await deliver(h, fromCapri.text);
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+});
+
 test("поручение Capri открывает одну поправку только после доставки, в том числе после продвижения ветки и сжатия", async () => {
   const h = await setup();
   connectCapri(h);

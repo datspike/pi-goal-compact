@@ -322,6 +322,20 @@ for (const text of ["Продолжай", "continue", "resume", "Продолж�
   });
 }
 
+test("недоставленное «продолжи» по RPC не снимает паузу", async () => {
+  const h = await goal();
+  await h.runCommand("pause");
+  const input = { type: "input", source: "rpc", text: "продолжи" } as const;
+  h.setIdle(false);
+  await h.emit("input", input);
+  assert.equal(h.snapshot().goal?.status, "paused");
+  h.setIdle(true);
+  await h.emit("input", input);
+  assert.equal(h.snapshot().goal?.status, "paused");
+  await h.emit("message_start", { type: "message_start", message: { role: "user", content: input.text, timestamp: Date.now() } });
+  assert.equal(h.snapshot().goal?.status, "active");
+});
+
 test("в английском варианте точное слово continue возобновляет цель, а «продолжи» ждёт модель", async () => {
   const h = await goal();
   setLanguage("en");

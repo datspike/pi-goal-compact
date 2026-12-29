@@ -41,6 +41,7 @@ export const RUNS: readonly Run[] = [
   { model: "OwnerQueue", bug: "none", expect: null, meaning: "ответ из очереди действует с момента доставки" },
   { model: "OwnerQueue", bug: "early", expect: "Delivered", meaning: "предыдущий ход получил ещё не показанный ответ" },
   { model: "OwnerQueue", bug: "sameText", expect: "Delivered", meaning: "предыдущее сообщение с тем же текстом забрало ответ из конца очереди" },
+  { model: "OwnerQueue", bug: "rejectedRpc", expect: "Delivered", meaning: "отклонённый RPC-ввод разрешил поправку" },
   { model: "OwnerQueue", bug: "lost", expect: "Delivered", meaning: "изменение договора поглотило ответ из очереди" },
   { model: "Delegation", bug: "none", expect: null, meaning: "проверенное поручение доходит до своего ввода" },
   { model: "Delegation", bug: "cancelEarly", expect: "Delivery", meaning: "возврат отправителя снимает полномочие до input" },

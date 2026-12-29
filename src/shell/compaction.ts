@@ -23,6 +23,7 @@ import { combineUsage, summarizeCompaction, summarizeTree } from "../compaction/
 import type { CoreEffect, CompactionReason } from "../core/model.js";
 import { createRequestStage, REQUEST_STAGE_EVENTS, type RequestStageEvent } from "../request-stage/index.js";
 import { LEGACY_RECORD_NAMES, RECORD } from "../records.js";
+import { rejectedBusyRpc } from "./input.js";
 import type { CoreDriver } from "./driver.js";
 import type { Tickets } from "./tickets.js";
 import { say, sayFor } from "../language.js";
@@ -344,6 +345,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	}
 
 	pi.on("input", (event, ctx) => {
+		if (rejectedBusyRpc(event, ctx)) return undefined;
 		if (event.source !== "extension") driver.dispatch({ type: "owner_input" }, ctx);
 		return undefined;
 	});

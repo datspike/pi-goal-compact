@@ -1,7 +1,7 @@
 import { language, say } from "../language.js";
 import { createHash } from "node:crypto";
 
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEvent } from "@earendil-works/pi-coding-agent";
 
 import { goalWorkingState, type GoalWorkingState } from "../goal/format.js";
 import { createAccountingState, createGoalAccounting } from "../goal/goal-accounting.js";
@@ -104,7 +104,7 @@ export function createGoalSession(pi: ExtensionAPI) {
   // Настоящие реплики владельца для правки цели (Д8) и состояния пунктов «Решаю сам» (Д4):
   // сообщение владельца, ответ `ask_user`, принятый ответ из Recall. После перезагрузки счёт
   // начинается заново — правка и подтверждение ждут новую реплику.
-  type PendingInput = { text: string; sessionId: string; queuedOwner?: boolean; untrusted?: boolean; capriExpiresAt?: number };
+  type PendingInput = { text: string; sessionId: string; images?: number; queuedOwner?: boolean; untrusted?: boolean; capriExpiresAt?: number };
   const steering: PendingInput[] = [];
   const followUps: PendingInput[] = [];
   // Если начало очереди пропущено, Pi всё ещё сообщает момент её опустошения.
@@ -770,8 +770,16 @@ export function createGoalSession(pi: ExtensionAPI) {
     reports.noteOrdinaryUserInput(goal);
   };
 
+  const acceptSlashInput = (text: string): void => {
+    userInputGeneration++;
+    userInstructionGoalId = null;
+    if (isSlashWorkflow(text)) noteOwnerReply();
+    else reports.noteOrdinaryUserInput(getGoal());
+  };
+
   /** Ввод владельца или пульта. Поручение Capri начнёт действовать при показе сообщения агенту. */
-  const noteInput = (text: string, fromExtension: boolean, ctx: ExtensionContext, behavior?: "steer" | "followUp"): void => {
+  const noteInput = ({ text, source, images, streamingBehavior: behavior }: InputEvent, ctx: ExtensionContext): void => {
+    const fromExtension = source === "extension";
     const input = trackInput(text, fromExtension, ctx, behavior);
     if (input?.capriExpiresAt !== undefined) return;
     const goal = getGoal();
@@ -780,15 +788,13 @@ export function createGoalSession(pi: ExtensionAPI) {
       delegated = null;
       hooks.invalidateExternalRetry();
       // До доставки нельзя ни тратить ответ на договор, ни снимать ожидание.
-      if (!text.startsWith("/")) {
-        if (!behavior) acceptDirectReply();
-        else if (input) input.queuedOwner = true;
-        return;
-      }
-      userInputGeneration++;
-      userInstructionGoalId = null;
-      if (isSlashWorkflow(text)) noteOwnerReply();
-      else reports.noteOrdinaryUserInput(goal);
+      if (source === "rpc" || (behavior && !text.startsWith("/"))) {
+        if (input) {
+          input.queuedOwner = true;
+          input.images = images?.length ?? 0;
+        }
+      } else if (text.startsWith("/")) acceptSlashInput(text);
+      else acceptDirectReply();
       return;
     }
     // Посторонний ввод не наследует даже неиспользованный ответ владельца.
@@ -920,7 +926,7 @@ export function createGoalSession(pi: ExtensionAPI) {
     noteInput,
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
-    noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean): boolean | void {
+    noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean, images: number): boolean | void {
       let pending = steering.shift() ?? followUps.shift();
       if (unknownTail && more && unknownTail.text === text && timestamp >= unknownTail.since) {
         // Пока в Pi есть другие сообщения, этот текст уже мог быть нашим
@@ -936,11 +942,12 @@ export function createGoalSession(pi: ExtensionAPI) {
       if (delegated) ownerTurnOpen = false;
       delegated = null;
       if (!pending) return;
-      if (pending.sessionId !== sessionId || pending.text !== text) {
+      if (pending.sessionId !== sessionId || pending.text !== text || (pending.images ?? 0) !== images) {
         resetQueue();
         return;
       }
       if (pending.queuedOwner) {
+        if (text.startsWith("/")) return acceptSlashInput(text);
         acceptDirectReply();
         return true;
       }

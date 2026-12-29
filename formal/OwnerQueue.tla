@@ -7,6 +7,7 @@ VARIABLES phase, fresh
 vars == <<phase, fresh>>
 Init == /\ phase = "typing" /\ fresh = FALSE
 Next ==
+  \/ /\ phase = "typing" /\ phase' = "rejected" /\ fresh' = (Bug = "rejectedRpc")
   \/ /\ phase = "typing" /\ phase' = "queued"
      /\ fresh' = (fresh \/ Bug = "early")
   \/ /\ phase = "queued" /\ phase' = "changed" /\ fresh' = FALSE
@@ -15,5 +16,5 @@ Next ==
      /\ fresh' = IF Bug = "lost" THEN fresh ELSE TRUE
   \/ /\ phase = "delivered" /\ fresh /\ phase' = "used" /\ fresh' = FALSE
 Spec == Init /\ [][Next]_vars
-Delivered == (phase \in {"queued", "older"} => ~fresh) /\ (phase = "delivered" => fresh) /\ (phase = "used" => ~fresh)
+Delivered == (phase \in {"queued", "older", "rejected"} => ~fresh) /\ (phase = "delivered" => fresh) /\ (phase = "used" => ~fresh)
 =============================================================================

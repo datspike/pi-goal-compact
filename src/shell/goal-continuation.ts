@@ -19,6 +19,7 @@ import {
 } from "../goal/recovery.js";
 import { createSubagentWatch } from "../goal/subagent-watch.js";
 import { CUSTOM_ENTRY_TYPE, type ThreadGoal } from "../goal/types.js";
+import { rejectedBusyRpc } from "./input.js";
 import type { CoreDriver } from "./driver.js";
 import type { GoalRunHooks, GoalSession } from "./goal-session.js";
 import { registerProviderRetry } from "./provider-retry.js";
@@ -247,6 +248,7 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
   });
 
   pi.on("input", (event, ctx) => {
+    if (rejectedBusyRpc(event, ctx)) return undefined;
     externalRetry.observe(ctx);
     if (event.source === "extension") {
       // Реплика-продолжение от расширения проходит, только если её цель всё ещё активна и не ждёт владельца.

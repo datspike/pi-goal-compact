@@ -24,6 +24,7 @@ import { goalToolLoadout, registerCreateGoalTool, registerGoalTools, type ToolHo
 import { isAutonomousResearch, researchModelInput, researchQuestionBlocked, RESEARCH_QUESTION_TOOL } from "../goal/research-autonomy.js";
 import { CUSTOM_ENTRY_TYPE } from "../goal/types.js";
 import { LEGACY_RECORD_NAMES, RECORD } from "../records.js";
+import { rejectedBusyRpc } from "./input.js";
 import type { GoalSession } from "./goal-session.js";
 import { assembleWindow, compactedOwnerReplies, goalAtCompaction } from "../goal/window.js";
 
@@ -167,25 +168,27 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   };
 
   pi.on("input", async (event, ctx) => {
+    if (rejectedBusyRpc(event, ctx)) return undefined;
     // Слово владельца снимает накопленные попытки восстановления после ошибок.
     if (event.source !== "extension") {
       session.status.dismissCompletedGoal(ctx);
       onRecoveryUserInput(session.recovery);
     }
-    session.noteInput(event.text, event.source === "extension", ctx, event.streamingBehavior);
+    session.noteInput(event, ctx);
     if (event.source !== "extension") session.status.refreshUi(ctx);
     // Одно слово «продолжи» (в английском варианте — «continue») — явное разрешение возобновить цель на паузе (Ц06).
     // Другие формы, в том числе слово чужого языка, остаются на толкование модели через resume_goal.
-    if (event.source !== "extension" && !event.streamingBehavior) await resumeOnWord(event.text, ctx);
+    if (event.source === "interactive" && !event.streamingBehavior) await resumeOnWord(event.text, ctx);
     return undefined;
   });
 
   pi.on("message_start", async ({ message }, ctx) => {
     if (message.role !== "user") return;
     const content = message.content;
-    const text = typeof content === "string" ? content
-      : content.length === 1 && content[0]?.type === "text" ? content[0].text : null;
-    if (session.noteUserMessage(text, ctx.sessionManager.getSessionId(), message.timestamp, ctx.hasPendingMessages()) && text) {
+    const blocks = typeof content === "string" ? [] : content.filter(block => block.type === "text");
+    const text = typeof content === "string" ? content : blocks.length === 1 ? blocks[0]?.text ?? null : null;
+    const images = typeof content === "string" ? 0 : content.length - blocks.length;
+    if (session.noteUserMessage(text, ctx.sessionManager.getSessionId(), message.timestamp, ctx.hasPendingMessages(), images) && text) {
       await resumeOnWord(text, ctx);
     }
   });
