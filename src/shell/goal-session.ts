@@ -75,6 +75,7 @@ type AmendmentOutcome = { state: { currentProjectionSeq: number; stateSeq: numbe
 export function createGoalSession(pi: ExtensionAPI) {
   const goalContext = createGoalContext(pi);
   let hooks: GoalRunHooks = NO_RUN_HOOKS;
+  let resetBrief: (() => void) | undefined;
   const recovery = createGoalRecoveryMachine();
   const accountingState = createAccountingState();
   let activity: GoalRuntimeActivity | null = null;
@@ -191,6 +192,12 @@ export function createGoalSession(pi: ExtensionAPI) {
     const previous = getGoal();
     const plan = planGoalTransition(previous, request);
     if (plan.persist !== "skip" && plan.persist !== "defer") persistence.assertWritable();
+    // Смена активной цели меняет источники сводки даже при ручном включении.
+    // Записываем расход отменённого запроса до перехода, не сбрасывая выбор владельца.
+    if (resetBrief && (plan.persist === "set" || plan.persist === "clear")) {
+      const activeId = (g: ThreadGoal | null) => g?.status === "active" ? g.goalId : undefined;
+      if (activeId(previous) !== activeId(plan.nextGoal)) resetBrief();
+    }
     applyGoalTransitionEffects(plan.beforePersist, effectHandlers);
     const refresh = (): void => { if (ctx && options.refreshUi !== false) status.refreshUi(ctx); };
     if (plan.persist === "clear") {
@@ -841,6 +848,8 @@ export function createGoalSession(pi: ExtensionAPI) {
 
   return {
     bindRunHooks(next: GoalRunHooks): void { hooks = next; },
+    /** Останавливает подготовку сводки, когда меняются границы активной цели. */
+    bindBriefReset(cancel: () => void): void { resetBrief = cancel; },
     recovery,
     reports,
     accounting,

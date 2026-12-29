@@ -4,7 +4,7 @@ import { Text } from "@earendil-works/pi-tui";
 /** Карточка итога compact: сохраняется в сессии после compaction и рисуется в ленте Pi. */
 export const COMPACT_CARD_TYPE = RECORD.card;
 
-export type CompactCardKind = "append" | "standard";
+export type CompactCardKind = "append" | "standard" | "observer";
 
 export interface CompactCardUsage {
 	input?: number;
@@ -15,7 +15,9 @@ export interface CompactCardUsage {
 export interface CompactCardData {
     version: 2;
     kind: CompactCardKind;
-    /** Причина отказа append, из-за которой выполнен обычный compact. */
+    /** Запросы двойника за окно: cost — известная часть в долларах, unknown — число запросов без цены. */
+    observer?: { calls: number; unknown: number; cost: number; preparationMs: number; model: string };
+    /** Почему вместо append или сводки двойника выполнено обычное сжатие. */
     fallbackReason?: string;
     trigger?: string;
     provider?: string;
@@ -31,7 +33,7 @@ export interface CompactCardData {
     appendAttempts?: number;
     appendCacheStatus?: string;
     repairAttempts?: number;
-    /** Общий расход сжатия, включая отвергнутые попытки. */
+    /** Расход выбранного режима. При запасной сводке запросы двойника учтены отдельно. */
     usage?: CompactCardUsage;
 }
 
@@ -71,8 +73,58 @@ export function estimateSummaryTokens(summary: unknown): number | undefined {
 	return typeof summary === "string" ? Math.ceil(summary.length / 4) : undefined;
 }
 
+/** Одна шкала цены для итога окна и отдельного запроса, который его не дождался. */
+function observerPrice(amount: number | undefined, language: "ru" | "en"): string {
+    if (amount === undefined || !Number.isFinite(amount)) return language === "ru" ? "цена неизвестна" : "cost unknown";
+    return amount > 0 && amount < 0.0001 ? "<$0.0001" : `$${amount.toFixed(4)}`;
+}
+
+function observerCard(data: CompactCardData, ru: boolean, context: string): CompactCardText {
+    const { observer } = data;
+    const fallback = data.kind === "standard";
+    const language = ru ? "ru" : "en";
+    const unknown = observerPrice(undefined, language);
+    const line: string[] = [];
+    const details: string[] = [];
+    if (fallback) {
+        const cost = data.usage?.cost?.total;
+        line.push(`${ru ? "Запасная сводка" : "Fallback summary"}: ${cost === undefined ? unknown : `$${cost.toFixed(4)}`}`);
+        if (data.fallbackReason) {
+            const reasons: Record<string, string> = {
+                "not-started": "подготовка не началась до порога",
+                "not-ready": "сводка ещё не готова",
+                "request-failed": "нет пригодного ответа",
+                "custom-instructions": "особые указания к сжатию",
+                "context-changed": "изменился контекст",
+                uncovered: "сводка не охватывает все изменения до хвоста",
+                oversized: "сводка с поручениями слишком велика",
+            };
+            details.push(ru ? "причина: " + (reasons[data.fallbackReason] ?? data.fallbackReason) : "reason: " + data.fallbackReason);
+        }
+        if (data.provider || data.model) details.push(`${ru ? "модель сводки" : "summary model"}: ${[data.provider, data.model].filter(Boolean).join("/")}`);
+    }
+    line.push(ru ? "Двойник" : "Summarizer this window", `${ru ? "запросов" : "requests"}: ${observer?.calls ?? "?"}`);
+    if (!observer || (observer.unknown > 0 && observer.cost === 0)) {
+        line.push(unknown);
+    } else {
+        const cost = observerPrice(observer.cost, language);
+        if (observer.unknown > 0) line.push(ru ? `известно ${cost}` : `${cost} known`);
+        else line.push(cost);
+    }
+    if (observer?.unknown) line.push(`${ru ? "без цены" : "unpriced"}: ${observer.unknown}`);
+    if (data.durationMs !== undefined) line.push(`${ru ? "передача" : "handover"}: ${data.durationMs} ms`);
+    if (observer?.preparationMs !== undefined) details.push(`${ru ? "подготовка в фоне" : "background"}: ${observer.preparationMs} ms`);
+    if (observer?.model) details.push(`${ru ? "модель двойника" : "observer model"}: ${observer.model}`);
+    details.push(context, ru ? "последняя сводка: /context twin show" : "latest summary: /context twin show");
+    return { line: `◆ ${line.join(" · ")}`, details, tone: fallback ? "warning" : "normal" };
+}
+
 export function formatCompactCard(data: CompactCardData, language: "ru" | "en"): CompactCardText {
     const ru = language === "ru";
+    const withObserver = data.kind === "observer" || (data.kind === "standard" && data.observer);
+    const size = `${tokens(data.tokensBefore)} → ${withObserver && ru ? "сводка" : "summary"} ${tokens(data.summaryTokens, true)}`;
+    const context = `${ru ? "контекст" : "context"}: ${size} (${ru ? "хвост не учтён" : "kept tail not counted"})`;
+    if (withObserver) return observerCard(data, ru, context);
     const usage = data.usage;
     const appendUsage = data.appendUsage;
     // Доля кэша считается по принятой попытке: сумма попыток занижала бы её только из-за повтора.
@@ -99,13 +151,12 @@ export function formatCompactCard(data: CompactCardData, language: "ru" | "en"):
             : appendCacheStatus === "not-attempted" ? "append $0.0000" : appendCacheStatus ? "append unknown" : undefined;
     const fallback = data.fallbackReason !== undefined;
     const label = data.kind === "append" ? "append compact" : fallback ? `standard compact · append fallback (${data.fallbackReason})` : "standard compact";
-    const size = `${tokens(data.tokensBefore)} → summary ${tokens(data.summaryTokens, true)}`;
     const line = ["◆ " + label, cache, size, duration, cost, fallback ? appendCostText : undefined].filter(Boolean).join(" · ");
     const details: string[] = [];
     details.push(`${ru ? "тип" : "type"}: ${data.kind}${data.trigger ? ` · ${data.trigger}` : ""}`);
     if (data.provider || data.model) details.push(`${ru ? "модель" : "model"}: ${[data.provider, data.model].filter(Boolean).join("/")}`);
     if (fallback) details.push(`${ru ? "причина fallback" : "fallback reason"}: ${data.fallbackReason}`);
-    details.push(`${ru ? "контекст" : "context"}: ${tokens(data.tokensBefore)} → summary ${tokens(data.summaryTokens, true)} (${ru ? "хвост не учтён" : "kept tail not counted"})`);
+    details.push(context);
     if (hasUsage) details.push(`cache: read ${tokens(cacheRead)} / input ${tokens(input)}${cacheShare !== undefined ? ` (${cacheShare}%)` : ""}`);
     else if (data.kind === "append" && appendCacheStatus && appendCacheStatus !== "not-attempted") details.push(`cache: ${appendCacheStatus}`);
     if (duration) details.push(`${ru ? "время" : "time"}: ${duration}${data.repairAttempts ? ` · repair ${data.repairAttempts}` : ""}`);

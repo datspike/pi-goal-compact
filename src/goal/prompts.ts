@@ -203,7 +203,7 @@ export interface GoalContinuationSnapshot {
 }
 
 /** A bounded excerpt keeps future obligations visible without replaying the whole document. */
-function workContinuationLines(snapshot: GoalContinuationSnapshot): string[] {
+export function workContinuationLines(snapshot: GoalContinuationSnapshot): string[] {
   const work = snapshot.workState;
   if (!work) return [say("- Рабочий план: не записан; оставшаяся работа неизвестна.", "- Work plan: not recorded; remaining work is unknown.")];
   let truncated = false;

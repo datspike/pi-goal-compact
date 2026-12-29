@@ -18,6 +18,8 @@ export const RECORD = {
   audit: "goal-compact-audit",
   standard: "goal-compact-standard",
   card: "goal-compact-card",
+  observer: "goal-compact-observer",
+  twinSwitch: "goal-compact-twin-switch",
   /** Переключатель append на текущее окно: живёт до /new, по умолчанию выключен. */
   appendSwitch: "goal-compact-append",
   /** Машинный итог сжатия для разбора после сессии. */
@@ -60,4 +62,4 @@ export function withCurrentRecordNames<T extends NamedEntry>(entries: Iterable<T
 }
 
 /** Ключи нижней строки Pi: окно контекста и цель показываются рядом и не затирают друг друга. */
-export const STATUS_KEY = { goal: "goal-compact-goal", context: "goal-compact-window" } as const;
+export const STATUS_KEY = { goal: "goal-compact-goal", context: "goal-compact-window", twin: "goal-compact-twin" } as const;

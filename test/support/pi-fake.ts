@@ -14,6 +14,7 @@ type Command = Omit<RegisteredCommand, "sourceInfo"> & { source: string };
 type FakeModel = { provider: string; id: string; api?: string; baseUrl?: string; contextWindow: number; maxTokens?: number };
 
 export interface FakeOptions {
+  twin?: boolean;
   branch?: FakeEntry[];
   sessionId?: string;
   checkpointCompactContinue?: boolean;
@@ -161,7 +162,7 @@ export function fakePi(options: FakeOptions = {}) {
   const agentDir = mkdtempSync(join(tmpdir(), "goal-compact-test-profile-"));
   const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
   try {
-    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ contextCompaction: { summaryLanguage: options.language ?? "ru", compactCapabilities: options.compactCapabilities } }));
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ contextCompaction: { summaryLanguage: options.language ?? "ru", compactCapabilities: options.compactCapabilities, twin: options.twin } }));
     if (options.checkpointCompactContinue !== undefined) writeFileSync(join(agentDir, "goal-reports.json"), JSON.stringify({ features: { checkpointCompactContinue: options.checkpointCompactContinue } }));
     process.env.PI_CODING_AGENT_DIR = agentDir;
     extension(asPi<ExtensionAPI>(pi));

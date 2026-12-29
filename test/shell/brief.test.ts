@@ -1,0 +1,258 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakePi, type FakePi } from "../../test/support/pi-fake.js";
+import { RECORD } from "../../src/records.js";
+
+
+function append(h: FakePi, id: string, role = "assistant") {
+	h.setBranch([...h.ctx.sessionManager.getBranch(), { type: "message", id, message: { role, content: [{ type: "text", text: "Действие " + id }] } }]);
+}
+async function turn(h: FakePi) {
+	const result = await h.event("turn_end", { outcome: "completed", toolResults: [], message: { role: "assistant", stopReason: "toolUse" } });
+	await h.flush();
+	return result;
+}
+async function prepare(h: FakePi, kept: string, customInstructions?: string) {
+	const result = await h.event("session_before_compact", {
+		branchEntries: h.ctx.sessionManager.getBranch(), reason: "threshold", willRetry: false, customInstructions,
+		signal: new AbortController().signal, preparation: { firstKeptEntryId: kept, tokensBefore: 256100,
+			settings: { reserveTokens: 16000, keepRecentTokens: 20000 }, messagesToSummarize: [], turnPrefixMessages: [] },
+	});
+	assert.ok(result && typeof result === "object" && "compaction" in result && result.compaction, JSON.stringify({ result, notices: h.notices, last: h.entries.at(-1) }));
+	return result.compaction;
+}
+async function fixture(pending = false, tokens = 238000) {
+	const routes: string[] = [];
+	const prompts: string[] = [];
+	let signal: AbortSignal | undefined;
+	let release!: () => void;
+	const wait = new Promise<void>(resolve => { release = resolve; });
+	const h = fakePi({ twin: true, contextTokens: tokens,
+		models: [{ provider: "openai", id: "next", name: "Next", api: "openai-responses", baseUrl: "http://127.0.0.1:1",
+			input: ["text"], reasoning: false, contextWindow: 300000, maxTokens: 4096,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+		complete: async (_model, input, options) => {
+			prompts.push(JSON.stringify(input));
+			signal = (options as { signal?: AbortSignal }).signal;
+			const operation = JSON.stringify(input).match(/(?:append|rewrite)_history/)?.[0];
+			const isBrief = !!operation;
+			routes.push(isBrief ? "memory" : "normal");
+			if (isBrief && pending) await wait;
+			return { role: "assistant", stopReason: isBrief ? "toolUse" : "stop",
+				content: isBrief ? [{ type: "toolCall", id: "local", name: operation, arguments: { text: "Готовый префикс", refs: [1] } }]
+					: [{ type: "text", text: "## Цель\nОбычная передача" }],
+				usage: { input: 99, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 199, cost: { input: 0.02, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.02 } } };
+		} });
+	append(h, "addition", "user");
+	const created = await h.runTool("create_goal", { objective: "Проверка передачи" });
+	const goalId = (created.details.goal as { goalId: string }).goalId;
+	for (let i = 0; i < 12; i++) append(h, "m" + i);
+	await turn(h);
+	return { h, routes, release, goalId, signal, prompts };
+}
+
+test("готовая история без стратегического режима покрывает начало, хвост оставляет Pi", async () => {
+	const { h, routes } = await fixture();
+	assert.deepEqual(routes, ["memory"]);
+	append(h, "tail"); append(h, "last");
+	const result = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory"]);
+	assert.match(JSON.stringify(result), /Готовый префикс/);
+	assert.match(JSON.stringify(result), /Начать работу/);
+	assert.match(JSON.stringify(result), /Действие addition/);
+	assert.doesNotMatch(JSON.stringify(result), /Действие tail/);
+	assert.equal((result as { firstKeptEntryId: string }).firstKeptEntryId, "tail");
+});
+test("между репликами владельца двойник учитывает работу за несколько ходов до хвоста", async () => {
+	const { h, routes } = await fixture();
+	for (const id of ["one", "two", "three"]) {
+		append(h, id);
+		await turn(h);
+	}
+	await turn(h); // Та же граница не требует новой сводки.
+	append(h, "tail");
+	const transfer = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory", "memory", "memory", "memory"]);
+	assert.equal((transfer as { details: { observerThrough: string } }).details.observerThrough, "three");
+	assert.equal((transfer as { firstKeptEntryId: string }).firstKeptEntryId, "tail");
+});
+
+test("ошибку двойника не повторяем на каждом следующем шаге исполнителя", async () => {
+	let requests = 0;
+	const h = fakePi({ twin: true, contextTokens: 238000, complete: async () => {
+		requests++;
+		return { role: "assistant", stopReason: "length", content: [] };
+	} });
+	await h.command("twin on");
+	await turn(h);
+	append(h, "one");
+	await turn(h);
+	assert.equal(requests, 1);
+	append(h, "addition", "user");
+	await turn(h);
+	assert.equal(requests, 2);
+});
+
+test("неготовую историю не ждём и не заказываем повторно", async () => {
+	const { h, routes, release } = await fixture(true);
+	append(h, "tail");
+	const transfer = prepare(h, "tail");
+	await h.flush();
+	const order = [...routes];
+	release();
+	const result = await transfer;
+	assert.deepEqual(order, ["memory", "normal"]);
+	assert.match(JSON.stringify(result), /Обычная передача/);
+	assert.doesNotMatch(JSON.stringify(result), /Готовый префикс/);
+	await h.flush();
+	const records = h.entries.filter(e => e.type === RECORD.observer);
+	assert.equal(records.length, 1);
+	assert.doesNotMatch(JSON.stringify(records), /Готовый префикс/);
+	assert.match(JSON.stringify(records), /"called":true/);
+});
+test("актуальный план не требует пересказа истории при сжатии", async () => {
+	const { h, routes, goalId, release } = await fixture(true);
+	await h.runTool("update_goal_work", { goal_id: goalId, expected_revision: 0, state: {
+		outcome: "Устойчивость после сбоя.", doneWhen: "Повтор не теряет записи.", summary: "Теперь проверяем переподключение.", activeDecisionIds: [],
+		items: [{ id: "retry", title: "Сравнить число записей", status: "active", source: "user" }],
+	} });
+	release();
+	await h.flush();
+	append(h, "tail");
+	const transfer = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory"]);
+	assert.match(JSON.stringify(transfer), /Готовый префикс/);
+	assert.match(JSON.stringify(transfer), /Теперь проверяем переподключение/);
+});
+test("напоминание об отчёте не создаёт дыру в истории, чужое сообщение не теряется", async () => {
+	for (const own of [true, false]) {
+		const { h, goalId, routes } = await fixture();
+		h.setBranch([...h.ctx.sessionManager.getBranch(), { type: "custom_message", id: "notice",
+			customType: own ? RECORD.progressDue : "external", content: "Сообщение", display: false,
+			details: { kind: "progress_due", goalId, reason: "compaction" } }]);
+		append(h, "tail");
+		const result = await prepare(h, "tail");
+		assert.deepEqual(routes, own ? ["memory"] : ["memory", "normal"]);
+		assert.match(JSON.stringify(result), own ? /Готовый префикс/ : /Обычная передача/);
+	}
+});
+for (const why of ["gap", "authority", "manual", "unknown", "short"]) {
+	test("штатная передача, если готовая история неприменима: " + why, async () => {
+		const { h, routes } = await fixture(false, why === "short" ? 8000 : 238000);
+		if (why === "gap" || why === "authority") append(h, "new", why === "authority" ? "user" : "assistant");
+		append(h, "tail");
+		const result = await prepare(h, why === "unknown" ? "missing" : "tail", why === "manual" ? "Запомни контрольный результат" : undefined);
+		assert.deepEqual(routes, why === "short" ? ["normal"] : ["memory", "normal"]);
+		assert.match(JSON.stringify(result), /Обычная передача/);
+	});
+}
+
+test("off отменяет незаконченный запрос и не подставляет его ответ после on", async () => {
+	const { h, release, routes } = await fixture(true);
+	await h.command("twin off");
+	await h.command("twin on");
+	release();
+	await h.flush();
+	append(h, "tail");
+	assert.match(JSON.stringify(await prepare(h, "tail")), /Обычная передача/);
+	assert.deepEqual(routes, ["memory", "normal"]);
+	assert.equal(h.footers.filter(s => s.includes("готовлю сводку")).length, 1);
+});
+
+test("отключение окна отменяет подготовку, но не меняет выбор двойника", async () => {
+	const { h, release, signal, routes } = await fixture(true);
+	assert.equal(signal?.aborted, false);
+	const before = h.footers.length;
+	await h.command("off");
+	assert.match(h.notices.at(-1)!.text, /приостановлен/);
+	assert.equal(signal?.aborted, true);
+	assert.ok(h.footers.slice(before).includes(""));
+	release();
+	await h.flush();
+	const records = h.entries.filter(e => e.type === RECORD.observer);
+	assert.equal(records.length, 1);
+	assert.doesNotMatch(JSON.stringify(records), /Готовый префикс/);
+	append(h, "new", "user");
+	await turn(h);
+	assert.deepEqual(routes, ["memory"]);
+	await h.command("economy");
+	await turn(h);
+	assert.deepEqual(routes, ["memory", "memory"]);
+});
+
+test("при завершении цели не ждём ответ фоновой модели и убираем её статус", async () => {
+	const { h, release, signal } = await fixture(true);
+	assert.equal(signal?.aborted, false);
+	await h.runTool("update_goal", { status: "complete", verification: "Сборка прошла" });
+	await h.command("twin status");
+	assert.match(h.notices.at(-1)!.text, /twin=off/);
+	assert.equal(signal?.aborted, true);
+	assert.doesNotMatch(h.notices.at(-1)!.text, /готовлю/);
+	release();
+	await h.flush();
+	assert.doesNotMatch(JSON.stringify(h.entries.filter(e => e.type === RECORD.observer)), /Готовый префикс/);
+});
+
+for (const manual of [true, false]) {
+	test("после закрытия цели обычная память начинается с итога, ручной режим " + (manual ? "сохранён" : "включён заново"), async () => {
+		const { h, routes, prompts } = await fixture();
+		append(h, "tail");
+		const first = await prepare(h, "tail") as { summary: string; details: object };
+		assert.match(first.summary, /Начать работу/);
+		h.setBranch([...h.ctx.sessionManager.getBranch(), { ...first, type: "compaction", id: "cut" }]);
+		if (manual) await h.command("twin on");
+		await h.runTool("update_goal", { status: "complete", verification: "Сборка прошла" });
+		await h.command("twin show");
+		assert.match(h.notices.at(-1)!.text, /Начать работу/);
+		if (!manual) await h.command("twin on");
+		append(h, "result");
+		append(h, "next", "user");
+		await turn(h);
+		assert.deepEqual(routes, ["memory", "memory"]);
+		const prompt = prompts.at(-1)!;
+		assert.doesNotMatch(prompt, /Начать работу|Действие addition|Готовый префикс|Действие tail/);
+		assert.match(prompt, /Действие result.*Действие next/);
+		append(h, "end");
+		const next = await prepare(h, "end") as { summary: string };
+		assert.match(next.summary, /Действие next/);
+		assert.doesNotMatch(next.summary, /Начать работу|Действие addition/);
+		assert.deepEqual(routes, ["memory", "memory"]);
+	});
+}
+
+test("при смене модели готовый ответ другого маршрута неприменим", async () => {
+	const { h, routes } = await fixture();
+	h.ctx.model = { ...h.ctx.model, id: "next", maxTokens: 4096 };
+	await h.event("model_select", {});
+	append(h, "tail");
+	assert.match(JSON.stringify(await prepare(h, "tail")), /Обычная передача/);
+	assert.deepEqual(routes, ["memory", "normal"]);
+});
+
+test("без Goal ручной режим переносит точные реплики и выбор владельца без второго пересказа", async () => {
+	const h = fakePi({ twin: true, contextTokens: 238000, complete: async () => ({
+		role: "assistant", stopReason: "toolUse",
+		content: [{ type: "toolCall", id: "local", name: "append_history", arguments: { text: "Разобран ввод", refs: [1] } }],
+	}) });
+	await turn(h);
+	assert.equal(h.entries.filter(e => e.type === RECORD.observer).length, 0);
+	await h.command("twin on");
+	h.setBranch([...h.ctx.sessionManager.getBranch(),
+		{ id: "ask", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "ask_user" }] } },
+		{ id: "answer", type: "message", message: { role: "toolResult", toolCallId: "c", toolName: "ask_user", isError: false,
+			content: [{ type: "text", text: "Ответ: три" }], details: { cancelled: false, mode: "single", response: { kind: "freeform", text: "три" } } } }]);
+	await turn(h);
+	append(h, "tail");
+	const result = await prepare(h, "tail") as { summary: string; details: { observerGoalId?: string } };
+	assert.match(result.summary, /Начать работу.*\n.*Ответ: три/);
+	assert.equal(result.details.observerGoalId, "");
+});
+
+test("изменённое сообщение не отправляется фоновому исполнителю", async () => {
+	let requests = 0;
+	const h = fakePi({ twin: true, contextTokens: 238000, complete: async () => { requests++; throw Error("неожиданный вызов"); } });
+	await h.command("twin on");
+	h.setBranch([...h.ctx.sessionManager.getBranch(), { type: "context_edit", id: "x", targetId: "user-1", replacement: null }]);
+	await turn(h);
+	assert.equal(requests, 0);
+});

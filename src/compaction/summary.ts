@@ -1,7 +1,7 @@
 import { COMPACTION_RESERVE } from "./policy.js";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { COMPACT_WINDOW_MARGIN, MAX_COMPACT_PAYLOAD_CHARS, calculateCompactBudget, type CompactCapability } from "./compact-budget.js";
-import type { Api, AssistantMessage, Model, ModelsApiStreamOptions, TextContent, Usage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ModelsApiStreamOptions, TextContent, Tool, ToolCall, Usage } from "@earendil-works/pi-ai";
 import { language, type Language } from "../language.js";
 import { carryFileHints, collectFileLists, formatFileHints, withoutFileTracking, withoutMessageFileTracking, type AgentMessage } from "./file-hints.js";
 import {
@@ -381,6 +381,8 @@ type CompactionRequestGuard = {
     model: Model<Api>;
     signal: AbortSignal;
     rewriteLimit?: number;
+    observer?: { sessionId: string; sending(): void; received(usage?: Usage): void;
+        history: { tools: Tool[]; accept(calls: ToolCall[]): string } };
     validate: () => void;
     transport?: SummaryTransport;
     retryDelaysMs?: readonly number[];
@@ -498,6 +500,12 @@ function assertCurrent(ctx: ExtensionContext, snapshot: OperationSnapshot, owner
     }
 }
 
+/** У наблюдателя свой запрос, но смена ветки, правка истории и подмена маршрута так же отменяют результат. */
+export function summaryGuard(ctx: ExtensionContext, model: Model<Api>, signal: AbortSignal, current: () => boolean) {
+    const snapshot = operationSnapshot(ctx, signal, ctx.model, model);
+    return () => assertCurrent(ctx, snapshot, current);
+}
+
 function guardFor(ctx: ExtensionContext, snapshot: OperationSnapshot, options?: CompactionSummaryOptions): CompactionRequestGuard {
     return {
         ...(options?.capability ? { capability: options.capability } : {}),
@@ -608,16 +616,18 @@ async function completeSummary(ctx: ExtensionContext, prompt: string, maxTokens:
     }
 }
 
-async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: number, signal: AbortSignal, guard?: CompactionRequestGuard, rewritten = false): Promise<SummaryResponse> {
+/** Общие ограничения окна, маршрута и протокола ответа для обычной сводки и наблюдателя. */
+export async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: number, signal: AbortSignal, guard?: CompactionRequestGuard, rewritten = false): Promise<SummaryResponse> {
     const model = guard?.model ?? ctx.model;
     if (!model)
         throw new Error("No model selected");
     if (guard)
         guard.validate();
+    const content = guard?.observer ? prompt : `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`;
     let inputTokens = 0;
     maxTokens = Math.min(maxTokens, guard?.transport?.outputTokens?.(prompt, maxTokens) ?? maxTokens);
     if (guard?.capability) {
-        inputTokens = guard.transport ? guard.transport.inputTokens(prompt) : estimateTokens({ role: "user", content: `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`, timestamp: 0 });
+        inputTokens = guard.transport ? guard.transport.inputTokens(prompt) : estimateTokens({ role: "user", content, timestamp: 0 });
         if (rewritten && guard.capability.outputLimitEnforced) {
             const available = guard.capability.window - inputTokens - COMPACT_WINDOW_MARGIN;
             if (available > 0) maxTokens = Math.min(maxTokens, available);
@@ -651,17 +661,20 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
         const manager: SessionReader = ctx.sessionManager;
         const sessionId = manager?.getSessionId?.();
         if (typeof sessionId === "string" && sessionId)
-            options.sessionId = sessionId;
+            options.sessionId = guard.observer?.sessionId ?? sessionId;
     }
     let response: AssistantMessage | undefined;
     try {
+        guard?.observer?.sending();
         response = guard?.transport ? await guard.transport.request(model, prompt, options) : await ctx.modelRegistry.complete(model, {
+            ...(guard?.observer?.history ? { tools: guard.observer.history.tools } : {}),
             messages: [{
                     role: "user",
-                    content: [{ type: "text", text: `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}` }],
+                    content: [{ type: "text", text: content }],
                     timestamp: Date.now(),
                 }],
         }, options);
+        guard?.observer?.received(response?.usage);
     }
     catch (error) {
         if (payloadFailure) throw payloadFailure;
@@ -694,6 +707,11 @@ async function requestSummary(ctx: ExtensionContext, prompt: string, maxTokens: 
         if (guard)
             throw new SummaryFailure("invalid-response");
         throw new Error("Summary generation failed");
+    }
+    if (guard?.observer?.history) {
+        // Это операции над памятью, не вызовы исполнителя. Не открываем цикл агента.
+        const calls = response.content.filter((block): block is ToolCall => block?.type === "toolCall");
+        return { text: guard.observer.history.accept(calls), usage: response.usage };
     }
     if (response.content.some((block) => block?.type === "toolCall")) {
         if (guard)

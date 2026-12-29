@@ -11,7 +11,7 @@ export interface CompactMetrics {
 	version: 1;
 	kind: CompactCardData["kind"];
 	trigger?: string;
-	/** Причина, по которой append не применён; без неё сжатие шло обычным путём. */
+	/** Причина перехода на обычную сводку. */
 	fallbackReason?: string;
 	appendCacheStatus?: string;
 	provider?: string;
@@ -20,7 +20,9 @@ export interface CompactMetrics {
 	summaryTokens?: number;
 	durationMs?: number;
 	appendDurationMs?: number;
+	/** Стоимость обычной или append-сводки. Расход двойника всегда только в observer. */
 	cost?: number;
+	observer?: CompactCardData["observer"];
 	appendCost?: number;
 	repairAttempts?: number;
 	/** Сколько попыток append ушло в модель: повтор тоже расходует бюджет. */
@@ -53,7 +55,8 @@ export function metricsFromCard(card: Omit<CompactCardData, "version">, sessionI
 		...(card.summaryTokens === undefined ? {} : { summaryTokens: card.summaryTokens }),
 		...(card.durationMs === undefined ? {} : { durationMs: card.durationMs }),
 		...(card.appendDurationMs === undefined ? {} : { appendDurationMs: card.appendDurationMs }),
-		...(card.usage?.cost?.total === undefined ? {} : { cost: card.usage.cost.total }),
+		...(card.kind === "observer" || card.usage?.cost?.total === undefined ? {} : { cost: card.usage.cost.total }),
+		...(card.observer ? { observer: card.observer } : {}),
 		...(card.appendUsage?.cost?.total === undefined ? {} : { appendCost: card.appendUsage.cost.total }),
 		...(card.repairAttempts === undefined ? {} : { repairAttempts: card.repairAttempts }),
 		...(card.appendAttempts === undefined ? {} : { appendAttempts: card.appendAttempts }),

@@ -1,3 +1,6 @@
+import { createObserver } from "./observer.js";
+import type { GoalSession } from "./goal-session.js";
+import { stripGoalTerminalControls } from "../goal/report-schema.js";
 import { AppendRoute } from "./append-route.js";
 import { goalFeatures, loadGoalReportPolicySync } from "../goal/goal-report-config.js";
 import { registerModelTransfer } from "./model-transfer.js";
@@ -58,6 +61,10 @@ const CONTEXT_COMPLETIONS: readonly ContextCompletion[] = [
 	{ value: "long-once", label: "long-once", description: "Увеличенное окно по declared capability до следующего compact" },
 	{ value: "long-chat", label: "long-chat", description: "Постоянное увеличенное окно по declared capability" },
 	{ value: "off", label: "off", description: "Вернуть declared registry-окно без extension soft cap" },
+	{ value: "twin on", label: "twin on", description: "Включить двойника в этой сессии" },
+	{ value: "twin off", label: "twin off", description: "Выключить двойника до следующей цели" },
+	{ value: "twin status", label: "twin status", description: "Показать режим двойника" },
+	{ value: "twin show", label: "twin show", description: "Показать последнюю сводку" },
 	{ value: "append on", label: "append on", description: "Включить append-сводку на это окно до /new" },
 	{ value: "append off", label: "append off", description: "Выключить append-сводку в этом окне" },
 ];
@@ -67,12 +74,18 @@ const ENGLISH_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	"long-once": "Extended window until the next compaction",
 	"long-chat": "Persistent extended window within model capability",
 	off: "Restore the declared registry window without the extension soft cap",
+	"twin on": "Enable twin for this session",
+	"twin off": "Disable twin until the next goal",
+	"twin status": "Show twin status",
+	"twin show": "Show the latest summary",
 	"append on": "Enable append summaries for this window until /new",
 	"append off": "Disable append summaries in this window",
 };
 
 export function getContextArgumentCompletions(prefix: string, language: "ru" | "en" = "ru"): ContextCompletion[] | null {
 	const query = prefix.trimStart().replace(/\s+/g, " ");
+	// Если команда уже набрана, Enter должен выполнить её, а не только принять подсказку.
+	if (CONTEXT_COMPLETIONS.some(item => item.value === query && query.startsWith("twin "))) return null;
 	const items = CONTEXT_COMPLETIONS.filter((item) => item.value.startsWith(query));
 	if (!items.length) return null;
 	return language === "ru" ? [...items] : items.map((item) => ({ ...item, description: ENGLISH_DESCRIPTIONS[item.value] ?? item.description }));
@@ -84,18 +97,20 @@ function routeOf(ctx: ExtensionContext): string {
 	return JSON.stringify(model ? [model.provider, model.id, model.api, model.baseUrl ?? ""] : null);
 }
 
-type PendingCard = Pick<CompactCardData, "kind" | "provider" | "model" | "durationMs" | "appendDurationMs" | "repairAttempts" | "fallbackReason" | "appendCacheStatus" | "appendUsage" | "appendAttempts"> & { sessionId: string };
+type PendingCard = Pick<CompactCardData, "kind" | "observer" | "provider" | "model" | "durationMs" | "appendDurationMs" | "repairAttempts" | "fallbackReason" | "appendCacheStatus" | "appendUsage" | "appendAttempts"> & { sessionId: string };
 
 /**
- * Сжатие без цели: режимы окна, сводки, контрольная точка с продолжением,
+ * Сжатие с целью и без неё: режимы окна, сводки, контрольная точка с продолжением,
  * карточки и рабочая стадия (строки реестра С01–С14).
  */
-export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}): (effect: CoreEffect, ctx: ExtensionContext) => void {
+export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}, session?: GoalSession): (effect: CoreEffect, ctx: ExtensionContext) => void {
 	const language = settings.summaryLanguage;
 	const say = sayFor(language);
 	const window = createWindowMode(pi, say, settings.compactCapabilities ?? [], settings.localProxyCatalog ? proxyCatalog() : undefined);
 	const transfer = registerModelTransfer(pi, driver, gate);
 	const stage = createRequestStage();
+	const twin = settings.twin && session ? createObserver(pi, session, settings, ctx => window.capability(ctx), ctx => window.policy(ctx).threshold) : undefined;
+	if (twin) session?.bindBriefReset(twin.reset);
 	// Принятая попытка: по ней видно попадание в кэш, потому что префикс у неё уже совпал с прежним запросом.
 	let appendUsage: Usage | undefined;
 	// Все попытки вместе: столько на самом деле стоил append, включая отвергнутые ответы.
@@ -171,7 +186,17 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		let appendCacheStatus: string | undefined;
 		let transport: import("../compaction/summary.js").SummaryTransport | undefined;
 		const capability = window.capability(ctx);
-		if (appendEnabled) {
+		pendingCard = undefined;
+		const prepared = window.mode() !== "off" ? twin?.compact(ctx, event) : undefined;
+		if (prepared) {
+			const sessionId = ctx.sessionManager.getSessionId();
+			if ("compaction" in prepared) {
+				pendingCard = { kind: "observer", observer: prepared.observer, sessionId, durationMs: Date.now() - started };
+				return { compaction: prepared.compaction };
+			}
+			fallbackReason = prepared.reason;
+			pendingCard = { kind: "standard", observer: prepared.observer, sessionId, fallbackReason };
+		} else if (appendEnabled) {
 			try { transport = append.prepare(ctx, event, language, capability.window); }
 			catch (error) {
 				fallbackReason = refusalReason(error);
@@ -217,6 +242,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 				const usage = usedAppend ? appendSpent : combineUsage(compact.compaction.usage, appendSpent);
 				if (usage) compact.compaction.usage = usage;
 				pendingCard = {
+					...(prepared ? { observer: prepared.observer } : {}),
 					kind: usedAppend ? "append" : "standard", sessionId: ctx.sessionManager.getSessionId(),
 					...(fallbackReason ? { fallbackReason } : {}),
 					...(usedAppend ? { ...(cacheStatus(appendUsage) ? { appendCacheStatus: cacheStatus(appendUsage)! } : {}) } : appendCacheStatus ? { appendCacheStatus } : {}),
@@ -305,8 +331,27 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	pi.registerCommand("context", {
 		description: say("Показывает или меняет именованный режим context compaction.", "Show or change the named context compaction mode."),
 		getArgumentCompletions: (prefix) => getContextArgumentCompletions(prefix, language),
-			handler: async (args, ctx) => {
+		handler: async (args, ctx) => {
 			const command = args.trim().replace(/\s+/g, " ") || "status";
+			if (command === "twin show") {
+				const last = ctx.sessionManager.getBranch().findLast(e => e.type === "compaction");
+				notice(ctx, last?.type === "compaction" ? stripGoalTerminalControls(last.summary) :
+					say("На этой ветке ещё не было сжатия.", "No compaction on this branch yet."));
+				return;
+			}
+			if (/^twin(?: (on|off|status))?$/.test(command)) {
+				if (!twin) {
+					notice(ctx, say("Двойник выключен в настройках: contextCompaction.twin.", "Twin disabled in settings: contextCompaction.twin."));
+					return;
+				}
+				if (command === "twin on" || command === "twin off") twin.select(ctx, command === "twin on");
+				const choice = twin.mode(ctx);
+				const reason = choice.manual ? say("вручную", "manual") : choice.enabled ? "Goal" : say("до следующей цели", "until next goal");
+				const status = window.mode() === "off" ? say("режим окна off", "window mode off") :
+					twin.busy() ? say("готовлю сводку", "preparing summary") : "";
+				notice(ctx, [`twin=${choice.enabled ? "on" : "off"} (${reason})`, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, status].filter(Boolean).join(" · "));
+				return;
+			}
 			const appendCommand = /^append(?: (on|off))?$/.exec(command);
 			if (appendCommand) {
 				const next = appendCommand[1];
@@ -320,12 +365,17 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 					if (appendEnabled) append.install(ctx); else append.dispose();
 				}
 			} else if (command !== "status" && !MODES.includes(command as ContextMode)) {
-				notice(ctx, say("Использование: /context [status|append on|append off|economy|long-once|long-chat|off]", "Usage: /context [status|append on|append off|economy|long-once|long-chat|off]"), "error");
+				notice(ctx, say("Использование: /context [status|twin on|twin off|twin status|twin show|append on|append off|economy|long-once|long-chat|off]", "Usage: /context [status|twin on|twin off|twin status|twin show|append on|append off|economy|long-once|long-chat|off]"), "error");
 				return;
-			} else if (command !== "status") await window.select(ctx, command as ContextMode);
+			} else if (command !== "status") {
+				if (command === "off") twin?.reset();
+				await window.select(ctx, command as ContextMode);
+			}
 			const policy = window.policy(ctx);
+			const twinState = !twin?.mode(ctx).enabled ? "off" : window.mode() === "off"
+				? say("on (приостановлен)", "on (suspended)") : "on";
 			const appendState = appendAllowed ? (appendEnabled ? "on" : "off") : "forbidden";
-			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}${window.explanation(ctx)}`);
+			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; ${twin ? `twin=${twinState}; ` : ""}model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}${window.explanation(ctx)}`);
 			if (appendAllowed && appendEnabled) notice(ctx, say("Append включён на это окно до /new; при отказе будет обычная сводка с причиной.", "Append is on for this window until /new; on refusal a standard summary runs and names the reason."));
 			window.updateFooter(ctx);
 		},
@@ -370,10 +420,13 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		// Передача со сжатием рвёт прогон на границе хода: следующий запрос ещё не ушёл, а продолжение пойдёт уже новой модели.
 		// Отменённый ход рвать нечем: владелец уже остановил работу, ожидание снимет settled.
 		if (event.outcome !== "aborted") driver.dispatch({ type: "checkpoint_turn_boundary" }, ctx);
+		if (twin && event.outcome === "completed" && !ctx.hasPendingMessages() && window.mode() !== "off" &&
+			driver.state.checkpoint.phase === "none" && !transfer.queued() && !transfer.failed()) twin.turn(ctx);
 		window.updateFooter(ctx);
 	});
 	pi.on("session_start", async (event, ctx) => {
 		stage.observe("session_start", event, ctx);
+		twin?.reset();
 		++summarySequence;
 		pendingCard = undefined;
 		manualCorrelation = undefined;
@@ -388,6 +441,8 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		if (appendEnabled) append.install(ctx); else append.dispose();
 	});
 	const switched = (ctx: ExtensionContext): void => {
+		twin?.reset();
+		pendingCard = undefined;
 		// Смена контекста отменяет отложенные пробуждения и начинает append заново.
 		cancelDeferredWakes();
 		append.reset();
@@ -404,6 +459,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		// Своя смена окна меняет только contextWindow; другая модель, API или адрес — смена контекста даже во время неё.
 		const next = routeOf(ctx);
 		if (next !== route) {
+			twin?.reset();
 			append.reset();
 			route = next;
 			if (appendEnabled) append.install(ctx);
@@ -470,9 +526,10 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	});
 	pi.on("session_compact_failed", (event, ctx) => {
 		stage.observe("session_compact_failed", event, ctx);
+		const observed = pendingCard?.observer;
 		pendingCard = undefined;
 		const failure = lastFailure ?? event.errorMessage;
-		appendMetrics(pi, { version: 1, kind: "standard", outcome: "failed", ...(failure ? { fallbackReason: failure } : {}), sessionId: ctx.sessionManager.getSessionId() });
+		appendMetrics(pi, { version: 1, kind: "standard", outcome: "failed", ...(observed ? { observer: observed } : {}), ...(failure ? { fallbackReason: failure } : {}), sessionId: ctx.sessionManager.getSessionId() });
 		// Pi помечает aborted и отказ самого расширения; отмену владельцем отличает причина сводки или отсутствие ошибки.
 		const cancelled = lastFailure === undefined ? event.aborted === true && !event.errorMessage : lastFailureAborted;
 		transfer.compactFailed(ctx, lastFailure ?? event.errorMessage, cancelled);
@@ -489,6 +546,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	});
 	pi.on("session_shutdown", (event, ctx) => {
 		stage.observe("session_shutdown", event, ctx);
+		twin?.reset();
 		++summarySequence;
 		append.dispose();
 		finishManualCompaction(false);

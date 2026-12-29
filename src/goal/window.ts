@@ -107,6 +107,7 @@ interface BranchEntry {
   type: string;
   id: string;
   firstKeptEntryId?: string;
+  details?: unknown;
   message?: { role?: string; content?: unknown };
   customType?: string;
   data?: unknown;
@@ -133,6 +134,8 @@ export function compactedOwnerReplies(branch: readonly BranchEntry[]): string[] 
     }
   }
   if (!compaction) return [];
+  // В ручном режиме без Goal дословные реплики уже в сводке двойника.
+  if ((compaction.details as { observerGoalId?: unknown } | undefined)?.observerGoalId === "") return [];
   const keptIndex = branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
   const compactIndex = branch.indexOf(compaction);
   const end = keptIndex >= 0 ? keptIndex : compactIndex;

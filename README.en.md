@@ -73,6 +73,7 @@ From there the agent works on its own. It reports progress briefly in chat; a se
 | `/gr` | Resume a paused goal without a new model request |
 | `/gc` | Clear the current goal |
 | `/context [status\|append on\|append off\|economy\|long-once\|long-chat\|off]` | Show or change the context window mode |
+| `/context twin [on\|off\|status\|show]` | Control background memory and read the last summary |
 
 ### Model tools
 
@@ -124,6 +125,19 @@ Long modes require a Pi registry entry and a verified window larger than `econom
 While the summary runs, the working line says `Compact: append on the last request cache` or `Compact: standard summary`, not generation. After compaction the feed keeps a card: `◆ append compact · cache hit 92% · 258.8k → summary ~4.1k · 12.3 s · $0.0208`, and expanding it shows the separate append time, its cost and the model. If append did not apply, the owner sees `◆ standard compact · append fallback (<reason>)` in the warning colour, and the same reason stays in the expanded card instead of only flashing by as a notice.
 
 Every compaction result is also recorded machine-readably in `goal-compact-compact-metrics`: the kind of compaction, the cache outcome, sizes before and after, time, cost and the fallback reason. That record is what makes the mode reviewable after the session, not only in the moment.
+
+### Twin: background summary
+
+To try the twin, add `"twin": true` to `contextCompaction` and reload the extension. It is disabled by default. An active goal enables it automatically in interactive Pi. Completing the goal turns it off unless you enabled it manually. After a goal is completed or cleared, the twin builds new memory from the messages that follow. The old summary remains in the transcript. Background runs and child agents do not enable it automatically.
+
+- `/context twin on` enables it on this branch of the current session, even without a goal. This choice survives goal completion and `/reload`, not a new session.
+- `/context twin off` cancels preparation and clears the manual choice. The current goal cannot re-enable it; the next one will. Past summaries are not rewritten.
+- `/context twin status` shows the mode and model. This differs from `/context off`, which cancels the background request and disables window management without clearing your twin preference.
+- `/context twin show` reads the last saved summary on this branch, including a standard fallback. Expand Pi's compaction entry (Ctrl+O by default) to read it in the transcript. The adjacent cost and handover line expands to show the model, preparation time and fallback reason.
+
+The current model prepares a summary once the window is at least halfway to the threshold and within 20,000 tokens of it. New results can trigger additional requests in the same window, even without a new user message. The twin neither changes when Pi compacts nor gives advice. Its ready history replaces the standard summary rather than being added to it. Original requests and clarifications come directly from the journal. Pi keeps the recent tail, and the extension adds the agreement for an open goal.
+
+If the summary is missing, stale, oversized, leaves a gap before the tail, or you supplied custom instructions, Pi uses standard compaction without waiting. The twin takes precedence over append. A background request may cost money even on fallback. The `observer` field of `goal-compact-compact-metrics` tracks preparation separately from the fallback cost. To disable the feature entirely, set `"twin": false` and reload.
 
 ## Settings
 
