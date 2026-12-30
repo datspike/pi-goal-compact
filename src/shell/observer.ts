@@ -1,3 +1,5 @@
+import { DEFAULT_COMPACTION_SETTINGS, estimateTokens, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
+import { estimateSummaryTokens, observerPrice } from "../compaction/card.js";
 import { say } from "../language.js";
 import { createHash } from "node:crypto";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -10,10 +12,12 @@ import { combineUsage, requestSummary, summaryGuard } from "../compaction/summar
 import { workContinuationLines } from "../goal/prompts.js";
 import type { ThreadGoal } from "../goal/types.js";
 import { RECORD, STATUS_KEY, withCurrentRecordNames } from "../records.js";
+import { isChildReport } from "../compaction/observer.js";
 import { historyRequest } from "../compaction/history.js";
-import { historyStart, previousSources, sourceAppendix } from "./history-sources.js";
+import { historyStart, previousSources, sourceAppendix, wakeSignals } from "./history-sources.js";
 import type { GoalSession } from "./goal-session.js";
 
+const PREPARATION_LEAD = 20_000;
 const MAX_BRIEF_CHARS = 24_000;
 
 // Обычная сессия использует пустой goalId. Записи разных целей не смешиваем.
@@ -57,7 +61,8 @@ function retryDeletions(entries: SessionEntry[]): Set<string> | undefined {
 	return hidden;
 }
 
-function windowState(branch: SessionEntry[], goalId: string) {
+function windowState(branch: SessionEntry[], goalId: string, sessionId: string) {
+	const wakes = wakeSignals(branch, sessionId);
 	const origin = historyStart(branch, goalId);
 	const cut = branch.findLastIndex(e => e.type === "compaction");
 	const compact = cut >= origin ? branch[cut] : undefined;
@@ -97,11 +102,12 @@ function windowState(branch: SessionEntry[], goalId: string) {
 	if (edited || cursor < start) latest = undefined;
 	else start = cursor + 1;
 	const entries = visible(start).filter(e => e.type === "message"
-		? e.message.role !== "user" || isHumanUserMessage(e, branch)
-		: e.type === "branch_summary" || (e.type === "custom_message" && e.display));
+		? e.message.role !== "user" || (!wakes.has(e.id) && isHumanUserMessage(e, branch))
+		: e.type === "branch_summary" || (e.type === "custom_message" && (e.display || isChildReport(e))));
+	const changed = (from: number) => branch.slice(from).some(e => !wakes.has(e.id) && revoked(e));
 
 	const latestId = latest ? recordEntries[records.lastIndexOf(latest)]?.id : undefined;
-	return { records, latestId, latest, previous: latest?.summary ?? previous, entries, edited, origin, start, visible };
+	return { records, wakes, changed, latestId, latest, previous: latest?.summary ?? previous, entries, edited, origin, start, visible };
 }
 
 function charges(records: Observation[], route: string) {
@@ -140,7 +146,7 @@ function revoked(entry: SessionEntry) {
 /** Pi сам перенесёт хвост. До его начала нельзя потерять даже ответ инструмента. */
 function covered(branch: SessionEntry[], state: ReturnType<typeof windowState>, kept: string) {
 	const boundary = branch.findIndex(e => e.id === kept);
-	if (boundary < state.origin || !state.latest || branch.slice(state.start).some(revoked)) return false;
+	if (boundary < state.origin || !state.latest) return false;
 	return !state.visible(state.start, boundary).some(e => {
 		// В конце хода Pi может напомнить о промежуточном отчёте. Это
 		// служебный сигнал одного хода, а не новый факт работы или ввод.
@@ -192,25 +198,69 @@ export function createObserver(pi: ExtensionAPI, session: GoalSession, settings:
 	}
 	const safe = () => !session.runIsForeign() && !session.hasUnconfirmedWrite();
 
+	function inspect(ctx: ExtensionContext, scope: ReturnType<typeof mode>) {
+		const branch = withCurrentRecordNames(ctx.sessionManager.getBranch());
+		const state = windowState(branch, scope.goalId, ctx.sessionManager.getSessionId());
+		const fingerprint = identity(ctx, scope);
+		const stale = state.edited || !safe() || (!!state.latest &&
+			(state.latest.fingerprint !== fingerprint || state.changed(state.start)));
+		return { branch, state, fingerprint, stale };
+	}
+
+	// Оценка нужна только для выбора момента обновления. Передача проверяет реальную границу Pi.
+	function refreshDue(ctx: ExtensionContext, entries: SessionEntry[], lead: number) {
+		const settings = pi.getSettings?.().compaction;
+		const route = `${ctx.model?.provider}/${ctx.model?.id}`;
+		const keep = settings?.modelOverrides?.[route]?.keepRecentTokens ?? settings?.keepRecentTokens ?? DEFAULT_COMPACTION_SETTINGS.keepRecentTokens;
+		// В узком хвосте следующий результат может вытеснить все промежуточные шаги.
+		if (keep < lead) return true;
+		let tokens = 0;
+		for (const entry of entries) {
+			for (const message of sessionEntryToContextMessages(entry)) tokens += estimateTokens(message);
+			if (tokens >= keep * 0.75) return true;
+		}
+		return false;
+	}
+
+	function status(ctx: ExtensionContext) {
+		const { state, stale } = inspect(ctx, mode(ctx));
+		const { observer: bill } = charges(state.records, "");
+		const last = state.records.at(-1);
+		const ready = state.latest?.summary;
+		const price = observerPrice(bill.unknown && !bill.cost ? undefined : bill.cost, settings.summaryLanguage);
+		const parts = [
+			pending && say("готовлю сводку", "preparing summary"),
+			stale ? say("контекст изменился", "context changed") : ready
+				? say(`память до ${state.latest?.through}: ~${estimateSummaryTokens(ready)} токенов`, `memory through ${state.latest?.through}: ~${estimateSummaryTokens(ready)} tokens`)
+				: !last && !pending && say("подготовка ещё не началась", "not started"),
+			last && !last.summary && say("последняя попытка без сводки", "last attempt produced no summary"),
+			say(`новых событий: ${state.entries.length}`, `new events: ${state.entries.length}`),
+			say(`завершено запросов: ${bill.calls}`, `finished requests: ${bill.calls}`),
+			bill.unknown && bill.cost ? say(`известно ${price}, без цены: ${bill.unknown}`, `${price} known, unpriced: ${bill.unknown}`) : price,
+		];
+		return parts.filter(Boolean).join(" · ");
+	}
+
 	/** Запускаем только вблизи порога. Новый ход не ждёт ответа и не повторяет сбой без нового ввода. */
 	function turn(ctx: ExtensionContext) {
 		const model = ctx.model;
 		if (pending || !model || ctx.signal?.aborted || !safe()) return;
 		const limit = threshold(ctx);
 		const tokens = ctx.getContextUsage?.()?.tokens;
-		if (!limit || tokens == null || tokens >= limit || tokens < Math.max(limit / 2, limit - 20_000)) return;
+		if (!limit || tokens == null || tokens >= limit) return;
+		const lead = Math.min(limit / 2, PREPARATION_LEAD);
+		if (tokens < limit - lead) return;
 		const scope = mode(ctx);
 		if (!scope.enabled) return;
-		const branch = withCurrentRecordNames(ctx.sessionManager.getBranch());
-		const state = windowState(branch, scope.goalId);
+		const { branch, state, fingerprint, stale } = inspect(ctx, scope);
 		const through = state.entries.at(-1)?.id;
 		if (state.edited || !through) return;
-		const fingerprint = identity(ctx, scope);
+		if (state.latest && !stale && !refreshDue(ctx, state.entries, lead)) return;
 		const last = state.records.at(-1);
 		// После успеха windowState уже отрезал обработанные записи. Новая работа
 		// продвигает сводку и без реплики владельца. Сбой без нового ввода не повторяем.
 		if (!last?.summary && last?.fingerprint === fingerprint &&
-			!branch.slice(branch.findIndex(e => e.id === last.through) + 1).some(revoked)) return;
+			!state.changed(branch.findIndex(e => e.id === last.through) + 1)) return;
 		const history = historyRequest({ previous: state.previous, goal: contract(scope.goal, session), entries: state.entries,
 			previousSources: previousSources(state.visible(state.origin, state.start), scope.goalId) });
 		const controller = new AbortController();
@@ -258,7 +308,7 @@ export function createObserver(pi: ExtensionAPI, session: GoalSession, settings:
 		const scope = mode(ctx);
 		if (!scope.enabled) return;
 		const branch = withCurrentRecordNames(ctx.sessionManager.getBranch());
-		const state = windowState(branch, scope.goalId);
+		const state = windowState(branch, scope.goalId, ctx.sessionManager.getSessionId());
 		const { usage, observer } = charges(state.records, ctx.model ? ctx.model.provider + "/" + ctx.model.id : "");
 		const fallback = (reason: string) => ({ observer, reason });
 		if (event.customInstructions) return fallback("custom-instructions");
@@ -266,20 +316,28 @@ export function createObserver(pi: ExtensionAPI, session: GoalSession, settings:
 		const latest = state.latest;
 		const p = event.preparation;
 		if (!latest?.summary || !state.latestId) return fallback(waiting ? "not-ready" : state.records.length ? "request-failed" : "not-started");
-		if (latest.fingerprint !== identity(ctx, scope)) return fallback("context-changed");
+		if (latest.fingerprint !== identity(ctx, scope) || state.changed(state.start)) return fallback("context-changed");
 		if (!covered(branch, state, p.firstKeptEntryId)) return fallback("uncovered");
 		const snapshot = scope.goal ? session.continuationSnapshot() : undefined;
-		const plan = snapshot?.workState && snapshot.workRevision !== latest.workRevision
+		// Ревизия в журнале описывает вход запроса. В пересказе может остаться более старый план.
+		const plan = snapshot?.workState
 			? "\n\n" + workContinuationLines(snapshot).join("\n") : "";
-		const summary = latest.summary + plan + sourceAppendix(state.visible(state.origin), p.firstKeptEntryId);
+		const sources = sourceAppendix(state.visible(state.origin), p.firstKeptEntryId, state.wakes);
+		const order = plan || state.entries.length ? say(
+			"Память на момент подготовки. Сверь её с планом и более поздними сообщениями, прежде чем повторять действия.\n",
+			"Memory at preparation time. Check the plan and later messages before repeating any action.\n") : "";
+		const memory = order + latest.summary;
+		const summary = memory + plan + sources;
 		if (summary.length > MAX_BRIEF_CHARS) return fallback("oversized");
 		const files = collectFileLists(p.fileOps, event.branchEntries);
 		const hints = formatFileHints(files, [...p.messagesToSummarize, ...p.turnPrefixMessages], summary);
-		return { observer, compaction: {
+		const parts = { memory: estimateSummaryTokens(memory), plan: estimateSummaryTokens(plan),
+			sources: estimateSummaryTokens(sources), files: estimateSummaryTokens(hints) };
+		return { observer: { ...observer, parts }, compaction: {
 			summary: summary + hints, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
 			details: { ...files, historyEntry: state.latestId, observerGoalId: scope.goalId, observerThrough: latest.through }, ...(usage ? { usage } : {}),
 		} };
 	}
 
-	return { mode, select, turn, compact, reset, busy: () => !!pending };
+	return { mode, select, turn, compact, reset, status };
 }

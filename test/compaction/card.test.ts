@@ -1,6 +1,20 @@
 import { expect, test } from "../support/expect.js";
 import { cardUsage, estimateSummaryTokens, formatCompactCard, renderCompactCard } from "../../src/compaction/card.js";
 
+test("размер сводки виден сразу, в раскрытии — части без хвоста; старая карточка не додумывает состав", () => {
+	const observer = { calls: 2, cost: 0.1, unknown: 1, preparationMs: 42, model: "fixture/lead" };
+	const data = { version: 2 as const, tokensBefore: 240_000, summaryTokens: 1700, durationMs: 7 };
+	const result = formatCompactCard({ ...data, kind: "observer",
+		observer: { ...observer, parts: { memory: 700, plan: 200, sources: 500, files: 300 } } }, "ru");
+	expect(result.line).toContain("240.0k → сводка ~1.7k");
+	expect(result.line).toContain("без цены: 1");
+	expect(result.details.join(" ")).toContain("память: ~700 · план: ~200 · первоисточники: ~500 · файлы: ~300");
+	const old = formatCompactCard({ ...data, kind: "standard", observer, fallbackReason: "not-ready" }, "en");
+	expect(old.line).toContain("Fallback summary: cost unknown");
+	expect(old.details.join(" ")).toContain("reason: summary not ready");
+	expect(old.details.join(" ").includes("memory:")).toBe(false);
+});
+
 const theme = { fg: (_color: string, text: string) => text };
 
 test("append hit card shows type, cache share, size, time and cost", () => {

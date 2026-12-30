@@ -21,13 +21,13 @@ async function prepare(h: FakePi, kept: string, customInstructions?: string) {
 	assert.ok(result && typeof result === "object" && "compaction" in result && result.compaction, JSON.stringify({ result, notices: h.notices, last: h.entries.at(-1) }));
 	return result.compaction;
 }
-async function fixture(pending = false, tokens = 238000) {
+async function fixture(pending = false, tokens = 238000, keepRecentTokens?: number) {
 	const routes: string[] = [];
 	const prompts: string[] = [];
 	let signal: AbortSignal | undefined;
 	let release!: () => void;
 	const wait = new Promise<void>(resolve => { release = resolve; });
-	const h = fakePi({ twin: true, contextTokens: tokens,
+	const h = fakePi({ twin: true, contextTokens: tokens, ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
 		models: [{ provider: "openai", id: "next", name: "Next", api: "openai-responses", baseUrl: "http://127.0.0.1:1",
 			input: ["text"], reasoning: false, contextWindow: 300000, maxTokens: 4096,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
@@ -64,7 +64,7 @@ test("готовая история без стратегического реж
 	assert.equal((result as { firstKeptEntryId: string }).firstKeptEntryId, "tail");
 });
 test("между репликами владельца двойник учитывает работу за несколько ходов до хвоста", async () => {
-	const { h, routes } = await fixture();
+	const { h, routes } = await fixture(false, 238000, 3);
 	for (const id of ["one", "two", "three"]) {
 		append(h, id);
 		await turn(h);
@@ -75,6 +75,64 @@ test("между репликами владельца двойник учиты
 	assert.deepEqual(routes, ["memory", "memory", "memory", "memory"]);
 	assert.equal((transfer as { details: { observerThrough: string } }).details.observerThrough, "three");
 	assert.equal((transfer as { firstKeptEntryId: string }).firstKeptEntryId, "tail");
+});
+
+test("короткие ходы объединяются, пока есть запас хвоста; ввод не ждёт накопления", async () => {
+	const { h, routes } = await fixture(false, 238000, 24000);
+	for (const id of ["one", "two"]) {
+		append(h, id);
+		await turn(h);
+	}
+	await h.command("twin status");
+	assert.match(h.notices.at(-1)!.text, /память до m11: ~.*новых событий: 2.*запросов: 1.*0\.0200/);
+	assert.deepEqual(routes, ["memory"]);
+	h.setBranch([...h.ctx.sessionManager.getBranch(), { id: "three", type: "message",
+		message: { role: "assistant", content: [{ type: "text", text: "x".repeat(72_000) }] } }]);
+	await turn(h);
+	assert.equal(routes.length, 2);
+	append(h, "fix", "user");
+	await h.command("twin status");
+	assert.match(h.notices.at(-1)!.text, /контекст изменился/);
+	await turn(h);
+	assert.equal(routes.length, 3);
+	append(h, "tail");
+	assert.match(JSON.stringify(await prepare(h, "tail")), /Действие fix/);
+});
+
+test("сигнал расширения в хвосте не отзывает память, одинаковая реплика без доказательств отзывает", async () => {
+	for (const source of ["extension", "interactive", "unknown"]) {
+		const { h, routes } = await fixture();
+		const text = "Subagent updates above.";
+		h.setBranch([...h.ctx.sessionManager.getBranch(),
+			{ id: "result", type: "custom_message", customType: "subagent-notify", display: false, content: "Отчёт собран" },
+			{ id: "capture", parentId: "result", type: "custom", customType: "pi-recall.prompt-input.v1",
+				data: { sessionId: h.ctx.sessionManager.getSessionId(), origin: "live", inputSource: source, text } },
+			{ id: "ticket", parentId: "capture", type: "custom_message", customType: RECORD.ticket, display: false, content: "" },
+			{ id: "wake", parentId: "ticket", type: "message", message: { role: "user", content: text } }]);
+		await prepare(h, "result");
+		assert.deepEqual(routes, source === "extension" ? ["memory"] : ["memory", "normal"]);
+	}
+});
+
+test("уведомление и вложенное поручение не смешиваются с сигналом пробуждения", async () => {
+	const { h, prompts } = await fixture();
+	const pointer = "You have 1 orchestration message. Run `orca-ide orchestration check --terminal term_aa01`.";
+	const text = "Subagent updates above.";
+	h.setBranch([...h.ctx.sessionManager.getBranch(),
+		{ id: "report", type: "custom_message", customType: "subagent-notify", display: false, content: "Отчёт собран" },
+		{ id: "capture", parentId: "report", type: "custom", customType: "pi-recall.prompt-input.v1",
+			data: { sessionId: h.ctx.sessionManager.getSessionId(), origin: "live", inputSource: "extension", text } },
+		{ id: "wake", parentId: "capture", type: "message", message: { role: "user", content: text } },
+		{ id: "pointer", type: "message", message: { role: "user", content: pointer } },
+		{ id: "instruction", type: "message", message: { role: "user", content: pointer + " Сохрани результат." } }]);
+	await turn(h);
+	assert.match(prompts.at(-1)!, /Отчёт собран/);
+	assert.doesNotMatch(prompts.at(-1)!, /Subagent updates/);
+	append(h, "tail");
+	const transfer = await prepare(h, "tail") as { summary: string };
+	assert.doesNotMatch(transfer.summary, /Subagent updates/);
+	assert.match(transfer.summary, /"pointer",.*"possible-notice".*orchestration/);
+	assert.match(transfer.summary, /"instruction",.*"user".*Сохрани результат/);
 });
 
 test("ошибку двойника не повторяем на каждом следующем шаге исполнителя", async () => {
@@ -124,6 +182,22 @@ test("актуальный план не требует пересказа ис�
 	assert.match(JSON.stringify(transfer), /Готовый префикс/);
 	assert.match(JSON.stringify(transfer), /Теперь проверяем переподключение/);
 });
+test("ревизия на входе не доказывает свежесть пересказа — передаём записанный план", async () => {
+	const { h, goalId, routes } = await fixture();
+	await h.runTool("update_goal_work", { goal_id: goalId, expected_revision: 0, state: {
+		outcome: "Готовая выгрузка", doneWhen: "Проверен порядок", summary: "Файл уже выгружен.",
+		activeDecisionIds: [], items: [{ id: "sort", title: "Сверить порядок строк", status: "active", source: "user" }],
+	} });
+	append(h, "fix", "user");
+	await turn(h);
+	append(h, "tail");
+	const transfer = await prepare(h, "tail") as { summary: string };
+	assert.deepEqual(routes, ["memory", "memory"]);
+	assert.match(transfer.summary, /Файл уже выгружен/);
+	assert.match(transfer.summary, /Сверить порядок строк/);
+	assert.equal(transfer.summary.split("<untrusted_goal_work_snapshot>").length, 2);
+});
+
 test("напоминание об отчёте не создаёт дыру в истории, чужое сообщение не теряется", async () => {
 	for (const own of [true, false]) {
 		const { h, goalId, routes } = await fixture();

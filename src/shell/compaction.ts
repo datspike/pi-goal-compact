@@ -348,7 +348,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 				const choice = twin.mode(ctx);
 				const reason = choice.manual ? say("вручную", "manual") : choice.enabled ? "Goal" : say("до следующей цели", "until next goal");
 				const status = window.mode() === "off" ? say("режим окна off", "window mode off") :
-					twin.busy() ? say("готовлю сводку", "preparing summary") : "";
+					choice.enabled ? twin.status(ctx) : "";
 				notice(ctx, [`twin=${choice.enabled ? "on" : "off"} (${reason})`, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, status].filter(Boolean).join(" · "));
 				return;
 			}

@@ -16,7 +16,8 @@ export interface CompactCardData {
     version: 2;
     kind: CompactCardKind;
     /** Запросы двойника за окно: cost — известная часть в долларах, unknown — число запросов без цены. */
-    observer?: { calls: number; unknown: number; cost: number; preparationMs: number; model: string };
+    observer?: { calls: number; unknown: number; cost: number; preparationMs: number; model: string;
+        parts?: { memory: number; plan: number; sources: number; files: number } };
     /** Почему вместо append или сводки двойника выполнено обычное сжатие. */
     fallbackReason?: string;
     trigger?: string;
@@ -69,17 +70,19 @@ function tokens(value: number | undefined, approximate = false): string {
 }
 
 /** Оценка токенов summary: ~4 символа на токен. */
+export function estimateSummaryTokens(summary: string): number;
+export function estimateSummaryTokens(summary: unknown): number | undefined;
 export function estimateSummaryTokens(summary: unknown): number | undefined {
 	return typeof summary === "string" ? Math.ceil(summary.length / 4) : undefined;
 }
 
 /** Одна шкала цены для итога окна и отдельного запроса, который его не дождался. */
-function observerPrice(amount: number | undefined, language: "ru" | "en"): string {
+export function observerPrice(amount: number | undefined, language: "ru" | "en"): string {
     if (amount === undefined || !Number.isFinite(amount)) return language === "ru" ? "цена неизвестна" : "cost unknown";
     return amount > 0 && amount < 0.0001 ? "<$0.0001" : `$${amount.toFixed(4)}`;
 }
 
-function observerCard(data: CompactCardData, ru: boolean, context: string): CompactCardText {
+function observerCard(data: CompactCardData, ru: boolean, context: string, size: string): CompactCardText {
     const { observer } = data;
     const fallback = data.kind === "standard";
     const language = ru ? "ru" : "en";
@@ -90,7 +93,7 @@ function observerCard(data: CompactCardData, ru: boolean, context: string): Comp
         const cost = data.usage?.cost?.total;
         line.push(`${ru ? "Запасная сводка" : "Fallback summary"}: ${cost === undefined ? unknown : `$${cost.toFixed(4)}`}`);
         if (data.fallbackReason) {
-            const reasons: Record<string, string> = {
+            const reasons: Record<string, string> = ru ? {
                 "not-started": "подготовка не началась до порога",
                 "not-ready": "сводка ещё не готова",
                 "request-failed": "нет пригодного ответа",
@@ -98,8 +101,16 @@ function observerCard(data: CompactCardData, ru: boolean, context: string): Comp
                 "context-changed": "изменился контекст",
                 uncovered: "сводка не охватывает все изменения до хвоста",
                 oversized: "сводка с поручениями слишком велика",
+            } : {
+                "not-started": "preparation did not start before the threshold",
+                "not-ready": "summary not ready",
+                "request-failed": "no usable response",
+                "custom-instructions": "custom compaction instructions",
+                "context-changed": "context changed",
+                uncovered: "changes not covered before the kept tail",
+                oversized: "summary with primary sources too large",
             };
-            details.push(ru ? "причина: " + (reasons[data.fallbackReason] ?? data.fallbackReason) : "reason: " + data.fallbackReason);
+            details.push((ru ? "причина: " : "reason: ") + (reasons[data.fallbackReason] ?? data.fallbackReason));
         }
         if (data.provider || data.model) details.push(`${ru ? "модель сводки" : "summary model"}: ${[data.provider, data.model].filter(Boolean).join("/")}`);
     }
@@ -112,7 +123,14 @@ function observerCard(data: CompactCardData, ru: boolean, context: string): Comp
         else line.push(cost);
     }
     if (observer?.unknown) line.push(`${ru ? "без цены" : "unpriced"}: ${observer.unknown}`);
-    if (data.durationMs !== undefined) line.push(`${ru ? "передача" : "handover"}: ${data.durationMs} ms`);
+    line.push(size);
+    if (data.durationMs !== undefined) line.push(`${fallback ? (ru ? "обычное сжатие" : "standard compaction") : (ru ? "передача" : "handover")}: ${data.durationMs} ms`);
+    const parts = observer?.parts;
+    if (parts && !fallback) {
+        const labels = ru ? ["память", "план", "первоисточники", "файлы"] : ["memory", "plan", "sources", "files"];
+        details.push([parts.memory, parts.plan, parts.sources, parts.files]
+            .map((count, i) => `${labels[i]}: ${tokens(count, true)}`).join(" · "));
+    }
     if (observer?.preparationMs !== undefined) details.push(`${ru ? "подготовка в фоне" : "background"}: ${observer.preparationMs} ms`);
     if (observer?.model) details.push(`${ru ? "модель двойника" : "observer model"}: ${observer.model}`);
     details.push(context, ru ? "последняя сводка: /context twin show" : "latest summary: /context twin show");
@@ -124,7 +142,7 @@ export function formatCompactCard(data: CompactCardData, language: "ru" | "en"):
     const withObserver = data.kind === "observer" || (data.kind === "standard" && data.observer);
     const size = `${tokens(data.tokensBefore)} → ${withObserver && ru ? "сводка" : "summary"} ${tokens(data.summaryTokens, true)}`;
     const context = `${ru ? "контекст" : "context"}: ${size} (${ru ? "хвост не учтён" : "kept tail not counted"})`;
-    if (withObserver) return observerCard(data, ru, context);
+    if (withObserver) return observerCard(data, ru, context, size);
     const usage = data.usage;
     const appendUsage = data.appendUsage;
     // Доля кэша считается по принятой попытке: сумма попыток занижала бы её только из-за повтора.

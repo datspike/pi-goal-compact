@@ -15,6 +15,7 @@ type FakeModel = { provider: string; id: string; api?: string; baseUrl?: string;
 
 export interface FakeOptions {
   twin?: boolean;
+  keepRecentTokens?: number;
   branch?: FakeEntry[];
   sessionId?: string;
   checkpointCompactContinue?: boolean;
@@ -111,6 +112,7 @@ export function fakePi(options: FakeOptions = {}) {
   };
   const pi = {
     registerTool(value: ToolDefinition) { tools.set(value.name, value); if (value.defaultActive !== false) activeTools.add(value.name); },
+    getSettings() { return { compaction: { keepRecentTokens: options.keepRecentTokens } }; },
     getActiveTools() { return [...activeTools]; },
     setActiveTools(names: string[]) { activeTools.clear(); for (const name of names) if (tools.has(name)) activeTools.add(name); },
     registerCommand(name: string, value: Omit<RegisteredCommand, "name" | "sourceInfo">) {

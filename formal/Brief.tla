@@ -33,8 +33,15 @@ Cut(keep) ==
       /\ used' = (take /\ ~eligible)
       /\ wasted' = (eligible /\ outcome' # "brief")
       /\ UNCHANGED <<last, cursor, phase, changed, plan>>
+\* Две единицы работы — порог обновления. Проверка не знает будущего keep.
+Due == changed \/ last - cursor >= 2
+Request == (Due /\ Bug # "freeze") \/ Bug = "everyTurn"
+Refresh == /\ phase = "ready" /\ last > cursor /\ Request
+           /\ cursor' = last /\ changed' = FALSE
+           /\ UNCHANGED <<last, phase, plan, outcome, used, wasted>>
+P34_Refresh == (phase = "ready" /\ last > cursor) => (Request <=> Due)
 Next == /\ outcome = "open"
-        /\ (Step \/ Start \/ Finish \/ Revoke \/ Replan
+        /\ (Step \/ Start \/ Refresh \/ Finish \/ Revoke \/ Replan
             \/ \E k \in 1..(last+1) : Cut(k))
 Spec == Init /\ [][Next]_vars
 P30_NoWait == outcome # "waiting"

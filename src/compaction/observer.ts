@@ -21,10 +21,21 @@ function contents(value: unknown, limit: number): string {
 	}).filter(Boolean).join("\n"), limit);
 }
 
+/** Отчёт содержит результат работы, даже если его не показывают в ленте. */
+export function isChildReport(entry: SessionEntry): boolean {
+	return entry.type === "custom_message" && (entry.customType === "subagent-notify" || entry.customType === "subagent-incremental-child-notify");
+}
+
+/** Уведомление терминала может прийти как ручной ввод. Помечаем сомнение, не теряя ни текста, ни отзыва. */
+export function inputLabel(text: string): string {
+	return /^You have [1-9]\d* orchestration messages?\. Run `orca(?:-ide|-dev)? orchestration check --terminal term_[\da-f-]+`\.$/i.test(text)
+		? "possible-notice" : "user";
+}
+
 /** Адрес можно присвоить только записи, текст которой доступен наблюдателю. */
 export function observerSource(entry: SessionEntry, entries: SessionEntry[]): boolean {
 	if (entry.type === "branch_summary") return true;
-	if (entry.type === "custom_message") return entry.display;
+	if (entry.type === "custom_message") return entry.display || isChildReport(entry);
 	if (entry.type !== "message") return false;
 	const m = entry.message;
 	return m.role === "assistant" || m.role === "toolResult" ||
@@ -44,7 +55,10 @@ export function observerEvents(entries: SessionEntry[], address: (id: string) =>
 		if (entry.type === "custom_message") return [id, "notice", contents(entry.content, 1500)];
 		if (entry.type !== "message") return;
 		const m = entry.message;
-		if (m.role === "user") return [id, m.role, contents(m.content, Infinity)];
+		if (m.role === "user") {
+			const text = contents(m.content, Infinity);
+			return [id, inputLabel(text), text];
+		}
 		if (m.role === "assistant") return [id, m.role, contents(m.content, 2400)];
 		if (m.role === "toolResult") return [id, m.toolName, m.isError ? "error" : "result",
 			contents(m.content, m.toolName === "ask_user" ? Infinity : m.isError ? 1600 : 850)];

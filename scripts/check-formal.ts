@@ -29,6 +29,8 @@ interface Run {
 
 export const RUNS: readonly Run[] = [
   { model: "Brief", bug: "none", expect: null, meaning: "готовая фоновая передача" },
+  { model: "Brief", bug: "freeze", expect: "P34_Refresh", meaning: "готовая память перестала продвигаться" },
+  { model: "Brief", bug: "everyTurn", expect: "P34_Refresh", meaning: "повтор без достаточного роста" },
   { model: "Brief", bug: "waitAtCut", expect: "P30_NoWait", meaning: "ожидание наблюдателя при сжатии" },
   { model: "Brief", bug: "ignoreChange", expect: "P31_OnlyCovered", meaning: "сводка после отзыва полномочий" },
   { model: "Brief", bug: "skipGap", expect: "P31_OnlyCovered", meaning: "пропуск между сводкой и хвостом" },
