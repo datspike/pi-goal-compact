@@ -788,6 +788,25 @@ export function createGoalSession(pi: ExtensionAPI) {
     else reports.noteOrdinaryUserInput(getGoal());
   };
 
+  // Внешнее сообщение не наследует даже неиспользованный ответ владельца.
+  // Очередь ещё не показанных реплик при этом не меняется.
+  const noteUntrustedInput = (): void => {
+    delegated = null;
+    ownerReplySeqAtGoalChange = ownerReplySeq;
+    ownerTurnOpen = false;
+    userInstructionGoalId = null;
+  };
+
+  const acceptCapri = (expiresAt: number): void => {
+    ownerReplySeqAtGoalChange = ownerReplySeq;
+    if (expiresAt <= Date.now() || getGoal()?.status !== "active") return;
+    delegated = {};
+    hooks.invalidateExternalRetry();
+    userInputGeneration++;
+    ownerTurnOpen = true;
+    reports.noteOrdinaryUserInput(getGoal());
+  };
+
   /** Ввод владельца или пульта. Поручение Capri начнёт действовать при показе сообщения агенту. */
   const noteInput = ({ text, source, images, streamingBehavior: behavior }: InputEvent, ctx: ExtensionContext): void => {
     const fromExtension = source === "extension";
@@ -810,11 +829,7 @@ export function createGoalSession(pi: ExtensionAPI) {
       else acceptDirectReply();
       return;
     }
-    // Посторонний ввод не наследует даже неиспользованный ответ владельца.
-    delegated = null;
-    ownerReplySeqAtGoalChange = ownerReplySeq;
-    ownerTurnOpen = false;
-    userInstructionGoalId = null;
+    noteUntrustedInput();
     if (input) input.untrusted = true;
     const pending = remoteInput;
     if (!pending) return;
@@ -945,6 +960,22 @@ export function createGoalSession(pi: ExtensionAPI) {
     canRecover,
     isContinuationHeld: continuationHeld,
     noteInput,
+    noteUntrustedInput,
+    // У custom нет события input. Только Recall знает живую доставку; сохранённая
+    // запись в журнале, даже с теми же полями, не может подтвердить её повторно.
+    noteCapriMessage(sessionId: string, content: unknown, details: unknown): void {
+      let open = true;
+      pi.events.emit("pi-goal-compact:claim-capri-message", {
+        sessionId, content, details,
+        accept(expiresAt: number) {
+          if (!open || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
+          open = false;
+          foreignRun = false;
+          acceptCapri(expiresAt);
+        },
+      });
+      open = false;
+    },
     // input может лишь поставить steer в очередь. До message_start предыдущий ход
     // не должен воспользоваться поручением, которого агент ещё не видел.
     noteUserMessage(text: string | null, sessionId: string, timestamp: number, more: boolean, images: number): boolean | void {
@@ -981,14 +1012,7 @@ export function createGoalSession(pi: ExtensionAPI) {
         return;
       }
       if (pending.capriExpiresAt === undefined) return;
-      ownerReplySeqAtGoalChange = ownerReplySeq;
-      if (pending.capriExpiresAt <= Date.now()) return;
-      if (getGoal()?.status !== "active") return;
-      delegated = {};
-      hooks.invalidateExternalRetry();
-      userInputGeneration++;
-      ownerTurnOpen = true;
-      reports.noteOrdinaryUserInput(getGoal());
+      acceptCapri(pending.capriExpiresAt);
     },
     isSlashWorkflow,
     /** Владелец остановил работу или сменил контекст: прежнее слово о возобновлении больше не действует. */

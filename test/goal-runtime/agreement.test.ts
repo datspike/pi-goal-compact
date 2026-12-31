@@ -162,6 +162,36 @@ test("обычный RPC даёт право на поправку только 
   await h.runTool("amend_goal", change, undefined, noExtraReply);
 });
 
+test("письмо Pi не наследует неиспользованное решение; следующий ввод владельца работает", async () => {
+  const h = await setup();
+  await ownerSays(h, "owner", "Вопрос о состоянии отчёта");
+  await deliver(h, "Вопрос о состоянии отчёта");
+  const peer = { role: "custom", customType: "recall:peer", content: change.amendment, timestamp: Date.now() };
+  await h.emit("message_start", { type: "message_start", message: peer });
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  await assert.rejects(h.runTool("create_goal", { objective: "Новая цель", replace_existing: true }, undefined, noExtraReply), /замены незавершённой/);
+  await h.emit("input", { ...fromCapri, source: "interactive", streamingBehavior: "steer" });
+  await deliver(h, fromCapri.text);
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+});
+
+test("только фактическая доставка Капри даёт поправку, а не метка, копия или соседняя Pi", async () => {
+  const h = await setup();
+  const details = { id: "capri-send:test" };
+  const message = { role: "custom", customType: "recall:capri", content: fromCapri.text, timestamp: Date.now(), details };
+  h.onBusEvent("pi-goal-compact:claim-capri-message", raw => {
+    const claim = raw as { details: unknown; accept(expiresAt: number): void };
+    if (claim.details === details) claim.accept(Date.now() + 60_000);
+  });
+  for (const other of [{ ...message, details: { ...details } }, { ...message, customType: "recall:peer" }]) {
+    await h.emit("message_start", { type: "message_start", message: other });
+    await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+  }
+  await h.emit("message_start", { type: "message_start", message });
+  await h.runTool("amend_goal", change, undefined, noExtraReply);
+  await assert.rejects(h.runTool("amend_goal", change, undefined, noExtraReply), /настоящий ответ владельца/);
+});
+
 test("поручение Capri открывает одну поправку только после доставки, в том числе после продвижения ветки и сжатия", async () => {
   const h = await setup();
   connectCapri(h);

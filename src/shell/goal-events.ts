@@ -195,6 +195,14 @@ export function registerGoal(pi: ExtensionAPI, session: GoalSession): void {
   });
 
   pi.on("message_start", async ({ message }, ctx) => {
+    if (message.role === "custom" && message.customType === "recall:peer") {
+      session.noteUntrustedInput();
+      return;
+    }
+    if (message.role === "custom" && message.customType === "recall:capri") {
+      session.noteCapriMessage(ctx.sessionManager.getSessionId(), message.content, message.details);
+      return;
+    }
     if (message.role !== "user") return;
     const content = message.content;
     const blocks = typeof content === "string" ? [] : content.filter(block => block.type === "text");
