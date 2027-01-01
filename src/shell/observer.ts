@@ -2,6 +2,8 @@ import { DEFAULT_COMPACTION_SETTINGS, estimateTokens, sessionEntryToContextMessa
 import { estimateSummaryTokens, observerPrice } from "../compaction/card.js";
 import { say } from "../language.js";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { isGoalCustomEntry } from "../goal/state.js";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { CompactCapability } from "../compaction/compact-budget.js";
@@ -18,7 +20,6 @@ import { historyStart, previousSources, sourceAppendix, wakeSignals } from "./hi
 import type { GoalSession } from "./goal-session.js";
 
 const PREPARATION_LEAD = 20_000;
-const MAX_BRIEF_CHARS = 24_000;
 
 // Обычная сессия использует пустой goalId. Записи разных целей не смешиваем.
 interface Observation {
@@ -104,7 +105,8 @@ function windowState(branch: SessionEntry[], goalId: string, sessionId: string) 
 	const entries = visible(start).filter(e => e.type === "message"
 		? e.message.role !== "user" || (!wakes.has(e.id) && isHumanUserMessage(e, branch))
 		: e.type === "branch_summary" || (e.type === "custom_message" && (e.display || isChildReport(e))));
-	const changed = (from: number) => branch.slice(from).some(e => !wakes.has(e.id) && revoked(e));
+	const changed = (from: number) => branch.slice(from).some((e, i) => !wakes.has(e.id) &&
+		(revoked(e) || changedContract(branch, e, from + i)));
 
 	const latestId = latest ? recordEntries[records.lastIndexOf(latest)]?.id : undefined;
 	return { records, wakes, changed, latestId, latest, previous: latest?.summary ?? previous, entries, edited, origin, start, visible };
@@ -134,6 +136,27 @@ function contract(goal: ThreadGoal | undefined, session: GoalSession) {
 		plan: snapshot?.workState, stale: snapshot?.workStateStale, activeDecisions: snapshot?.activeDecisions });
 }
 
+// Текущий отпечаток не замечает временной смены договора с возвратом прежнего текста.
+// Пауза той же цели не меняет договор. Допустимость работы на паузе проверяет mode.
+function changedContract(branch: SessionEntry[], entry: SessionEntry, index: number) {
+	if (entry.type !== "custom" || entry.customType !== RECORD.goal) return false;
+	const data = entry.data;
+	if (!isGoalCustomEntry(data) || data.kind === "clear") return true;
+	if (data.kind !== "set") return false;
+	for (let i = index - 1; i >= 0; i--) {
+		const previous = branch[i];
+		if (previous?.type !== "custom" || previous.customType !== RECORD.goal) continue;
+		if (!isGoalCustomEntry(previous.data) || previous.data.kind === "clear") return true;
+		if (previous.data.kind === "set") return !isDeepStrictEqual(terms(previous.data.goal), terms(data.goal));
+	}
+	return true;
+}
+
+function terms(goal: ThreadGoal) {
+	const { usage, updatedAt, completionCheck, pause, status, ...rest } = goal;
+	return { ...rest, status: status === "paused" ? "active" : status };
+}
+
 // Исполнитель может продолжать работу, пока строится история. Изменение
 // полномочий или источника в этом промежутке требует новой сверки.
 function revoked(entry: SessionEntry) {
@@ -156,6 +179,21 @@ function covered(branch: SessionEntry[], state: ReturnType<typeof windowState>, 
 	});
 }
 
+
+/** Оставляем место до следующей подготовки и учитываем фактический хвост: один ход может быть больше настройки Pi. */
+function fitsWindow(summary: string, branch: SessionEntry[], p: SessionBeforeCompactEvent["preparation"], limit?: number) {
+	if (!limit || !Number.isFinite(limit)) return false;
+	const boundary = branch.findIndex(e => e.id === p.firstKeptEntryId);
+	if (boundary < 0) return false;
+	let tail = 0;
+	for (const entry of branch.slice(boundary)) {
+		for (const message of sessionEntryToContextMessages(entry)) tail += estimateTokens(message);
+	}
+	// Оценка Pi в четыре символа на токен слишком оптимистична для длинных цитат.
+	// Для нового текста берём верхнюю оценку по байтам UTF-8, включая подсказки файлов.
+	const available = limit - Math.max(tail, p.settings.keepRecentTokens) - Math.min(limit / 2, PREPARATION_LEAD);
+	return Buffer.byteLength(summary, "utf8") <= available;
+}
 
 /** Ручной выбор живёт на ветке. Выключение привязано к конкретной цели, а не ко всем будущим. */
 export function createObserver(pi: ExtensionAPI, session: GoalSession, settings: SummarySettings,
@@ -328,13 +366,14 @@ export function createObserver(pi: ExtensionAPI, session: GoalSession, settings:
 			"Memory at preparation time. Check the plan and later messages before repeating any action.\n") : "";
 		const memory = order + latest.summary;
 		const summary = memory + plan + sources;
-		if (summary.length > MAX_BRIEF_CHARS) return fallback("oversized");
 		const files = collectFileLists(p.fileOps, event.branchEntries);
 		const hints = formatFileHints(files, [...p.messagesToSummarize, ...p.turnPrefixMessages], summary);
+		const transfer = summary + hints;
+		if (!fitsWindow(transfer, branch, p, threshold(ctx))) return fallback("oversized");
 		const parts = { memory: estimateSummaryTokens(memory), plan: estimateSummaryTokens(plan),
 			sources: estimateSummaryTokens(sources), files: estimateSummaryTokens(hints) };
 		return { observer: { ...observer, parts }, compaction: {
-			summary: summary + hints, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
+			summary: transfer, firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore,
 			details: { ...files, historyEntry: state.latestId, observerGoalId: scope.goalId, observerThrough: latest.through }, ...(usage ? { usage } : {}),
 		} };
 	}

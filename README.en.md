@@ -143,6 +143,8 @@ A child report is evidence, not an instruction. Its wake signal does not invalid
 
 The twin neither changes when Pi compacts nor gives advice. Its ready history replaces the standard summary. Original requests and clarifications come directly from the journal. Pi keeps the recent tail, and the extension adds the agreement for an open goal. Handover checks the actual cut point, not the estimate. If the goal has a plan, the summary includes its latest recorded excerpt with a freshness flag and decision rationales. The narrative may lag behind it.
 
+The twin keeps the full request or falls back to standard compaction. Before handing over it checks the retained messages and budgets up to one token per UTF-8 byte for the summary, plan, original records and file hints, leaving room before the next refresh. Completion checks and usage updates do not invalidate memory. Changing the agreement and then restoring its text does.
+
 If the summary is missing, stale, oversized, leaves a gap before the tail, or you supplied custom instructions, Pi uses standard compaction without waiting. The twin takes precedence over append. A background request may cost money even on fallback. The `observer` field of `goal-compact-compact-metrics` tracks preparation separately from the fallback cost. A goal pause record does not invalidate a ready twin summary; a changed agreement, another goal or a new owner message still require fresh context. To disable the feature entirely, set `"twin": false` and reload.
 
 ## Settings

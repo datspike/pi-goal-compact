@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakePi, type FakePi } from "../../test/support/pi-fake.js";
+import { asPi } from "../support/as-pi.js";
 import { RECORD } from "../../src/records.js";
 
 
@@ -21,7 +22,7 @@ async function prepare(h: FakePi, kept: string, customInstructions?: string) {
 	assert.ok(result && typeof result === "object" && "compaction" in result && result.compaction, JSON.stringify({ result, notices: h.notices, last: h.entries.at(-1) }));
 	return result.compaction;
 }
-async function fixture(pending = false, tokens = 238000, keepRecentTokens?: number) {
+async function fixture(pending = false, tokens = 238000, keepRecentTokens?: number, request = "addition") {
 	const routes: string[] = [];
 	const prompts: string[] = [];
 	let signal: AbortSignal | undefined;
@@ -44,6 +45,8 @@ async function fixture(pending = false, tokens = 238000, keepRecentTokens?: numb
 				usage: { input: 99, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 199, cost: { input: 0.02, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.02 } } };
 		} });
 	append(h, "addition", "user");
+	if (request !== "addition") h.setBranch([...h.ctx.sessionManager.getBranch(), { type: "message", id: "request",
+		message: { role: "user", content: [{ type: "text", text: request }] } }]);
 	const created = await h.runTool("create_goal", { objective: "Проверка передачи" });
 	const goalId = (created.details.goal as { goalId: string }).goalId;
 	for (let i = 0; i < 12; i++) append(h, "m" + i);
@@ -168,6 +171,62 @@ test("неготовую историю не ждём и не заказывае
 	assert.doesNotMatch(JSON.stringify(records), /Готовый префикс/);
 	assert.match(JSON.stringify(records), /"called":true/);
 });
+test("большое поручение, готовая память и действующий план переходят вместе", async () => {
+	const request = "Проверь выгрузку. ".repeat(1600) + "Сверь последнюю строку.";
+	const { h, routes, goalId } = await fixture(false, 238000, undefined, request);
+	await h.runTool("update_goal_work", { goal_id: goalId, expected_revision: 0, state: {
+		outcome: "Выгрузка.", doneWhen: "Нет расхождений.", summary: "Осталась сверка итога.", activeDecisionIds: [],
+		items: [{ id: "total", title: "Сверить итог", status: "active", source: "user" }],
+	} });
+	append(h, "tail");
+	const transfer = await prepare(h, "tail") as { summary: string; firstKeptEntryId: string };
+	assert.deepEqual(routes, ["memory"]);
+	assert.equal(transfer.firstKeptEntryId, "tail");
+	assert.ok(transfer.summary.includes(request));
+	assert.match(transfer.summary, /Готовый префикс/);
+	assert.match(transfer.summary, /Осталась сверка итога/);
+});
+
+test("нет места для полного поручения — не передаём его обрывок", async () => {
+	const { h, routes } = await fixture(false, 238000, undefined, "Ж".repeat(150000));
+	append(h, "tail");
+	const result = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory", "normal"]);
+	assert.match(JSON.stringify(result), /Обычная передача/);
+});
+
+test("учитываем весь оставленный ход, даже если он больше настроенного хвоста", async () => {
+	const { h, routes } = await fixture();
+	h.setBranch([...h.ctx.sessionManager.getBranch(), { type: "message", id: "tail",
+		message: { role: "assistant", content: [{ type: "text", text: "x".repeat(960000) }] } }]);
+	const result = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory", "normal"]);
+	assert.match(JSON.stringify(result), /Обычная передача/);
+});
+
+test("сверка перед завершением обновляет учёт, но не отменяет готовую память", async () => {
+	const { h, routes } = await fixture();
+	await assert.rejects(h.tool("update_goal").execute("check", { status: "complete", verification: "Всё сверено" },
+		undefined, undefined, asPi(h.ctx)), /agreement_check/);
+	append(h, "tail");
+	const result = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory"]);
+	assert.match(JSON.stringify(result), /Готовый префикс/);
+});
+
+test("смена условий и возврат старого текста не маскируют правку между шагами", async () => {
+	const { h, routes } = await fixture();
+	const branch = h.ctx.sessionManager.getBranch();
+	const set = branch.findLast(e => e.customType === RECORD.goal && (e.data as { kind?: string })?.kind === "set")!;
+	const data = set.data as { goal: object };
+	h.setBranch([...branch, { ...set, id: "edit", data: { ...data, goal: { ...data.goal, objective: "Другое поручение" } } },
+		{ ...set, id: "restore" }]);
+	append(h, "tail");
+	const result = await prepare(h, "tail");
+	assert.deepEqual(routes, ["memory", "normal"]);
+	assert.match(JSON.stringify(result), /Обычная передача/);
+});
+
 test("актуальный план не требует пересказа истории при сжатии", async () => {
 	const { h, routes, goalId, release } = await fixture(true);
 	await h.runTool("update_goal_work", { goal_id: goalId, expected_revision: 0, state: {
