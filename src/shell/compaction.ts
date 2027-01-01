@@ -33,6 +33,8 @@ import { say, sayFor } from "../language.js";
 import { notice } from "./notice.js";
 import { createWindowMode } from "./window-mode.js";
 import { proxyCatalog } from "./proxy-catalog.js";
+import { createPolicyRecoveryState, splitModelSpec, type PolicyRecoveryState } from "../goal/policy-recovery.js";
+import { isPolicyRefusalError } from "../goal/recovery.js";
 
 const workingStandard = (): string => say("Compact: стандартная сводка", "Compact: standard summary");
 const workingAppend = (): string => say("Compact: append по кэшу последнего запроса", "Compact: append on the last request cache");
@@ -103,13 +105,13 @@ type PendingCard = Pick<CompactCardData, "kind" | "observer" | "provider" | "mod
  * Сжатие с целью и без неё: режимы окна, сводки, контрольная точка с продолжением,
  * карточки и рабочая стадия (строки реестра С01–С14).
  */
-export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}, session?: GoalSession): (effect: CoreEffect, ctx: ExtensionContext) => void {
+export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, driver: CoreDriver, tickets: Tickets, thresholdFailed: (ctx: ExtensionContext, reason: string) => void, gate: () => GoalGate = () => "absent", cancelDeferredWakes: () => void = () => {}, session?: GoalSession, policyRecovery: PolicyRecoveryState = createPolicyRecoveryState()): { execute: (effect: CoreEffect, ctx: ExtensionContext) => void; requestPolicyRecovery: (ctx: ExtensionContext, goalId: string) => boolean } {
 	const language = settings.summaryLanguage;
 	const say = sayFor(language);
 	const window = createWindowMode(pi, say, settings.compactCapabilities ?? [], settings.localProxyCatalog ? proxyCatalog() : undefined);
 	const transfer = registerModelTransfer(pi, driver, gate);
 	const stage = createRequestStage();
-	const twin = settings.twin && session ? createObserver(pi, session, settings, ctx => window.capability(ctx), ctx => window.policy(ctx).threshold) : undefined;
+	const twin = settings.twin && session ? createObserver(pi, session, settings, ctx => window.capability(ctx), ctx => window.policy(ctx).threshold, () => policyRecovery.current()?.goalId) : undefined;
 	if (twin) session?.bindBriefReset(twin.reset);
 	// Принятая попытка: по ней видно попадание в кэш, потому что префикс у неё уже совпал с прежним запросом.
 	let appendUsage: Usage | undefined;
@@ -128,6 +130,39 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		pi.appendEntry(RECORD.appendAttempt, value);
 	});
 	let summarySequence = 0;
+	let policyTimer: ReturnType<typeof setTimeout> | undefined;
+	const cancelPolicyTimer = (): void => { if (policyTimer) { clearTimeout(policyTimer); policyTimer = undefined; } };
+	const configuredSummaryModel = (ctx: ExtensionContext) => {
+		const spec = settings.backupSummaryModel;
+		if (!spec) return undefined;
+		const parsed = splitModelSpec(spec);
+		return parsed ? ctx.modelRegistry.find(parsed.provider, parsed.model) : undefined;
+	};
+	const clearPolicyRecovery = (goalId?: string): void => {
+		cancelPolicyTimer();
+		policyRecovery.clear(goalId);
+	};
+	const requestPolicyRecovery = (ctx: ExtensionContext, goalId: string): boolean => {
+		if (!session) return false;
+		const spec = settings.backupSummaryModel;
+		const model = spec ? configuredSummaryModel(ctx) : undefined;
+		if (spec && (!model || !ctx.modelRegistry.hasConfiguredAuth(model))) return false;
+		if (!spec && !twin) return false;
+		if (!policyRecovery.begin(goalId, model?.provider, model?.id)) return false;
+		cancelPolicyTimer();
+		policyTimer = setTimeout(() => {
+			policyTimer = undefined;
+			const attempt = policyRecovery.current();
+			const goal = session?.getGoal();
+			if (!attempt || !goal || goal.goalId !== attempt.goalId || goal.status !== "paused" || goal.pause?.kind !== "recovery" ||
+				!isPolicyRefusalError(goal.pause.reason)) { policyRecovery.clear(goalId); return; }
+			policyRecovery.markRequested();
+			try { ctx.compact({ onError: () => clearPolicyRecovery() }); }
+			catch { clearPolicyRecovery(); }
+		}, 0);
+		policyTimer.unref?.();
+		return true;
+	};
 	// Причина последней отменённой сводки: Pi сообщает о сбое без неё, а владельцу нужна конкретика.
 	let lastFailure: string | undefined;
 	let lastFailureAborted = false;
@@ -185,18 +220,33 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		let fallbackReason: string | undefined;
 		let appendCacheStatus: string | undefined;
 		let transport: import("../compaction/summary.js").SummaryTransport | undefined;
-		const capability = window.capability(ctx);
 		pendingCard = undefined;
+		const recoveryAttempt = policyRecovery.current();
+		const configuredModel = configuredSummaryModel(ctx);
+		const summaryModel = configuredModel ?? (recoveryAttempt ? undefined : ctx.model);
+		const capability = summaryModel ? window.capabilityFor(ctx, summaryModel) : window.capability(ctx);
+		// Append продолжает кэш последнего рабочего запроса активной модели. Сводка другой
+		// моделью не может продолжить этот префикс, поэтому сразу идём обычной сводкой.
+		const sameRoute = !!configuredModel && !!ctx.model && configuredModel.provider === ctx.model.provider &&
+			configuredModel.id === ctx.model.id && configuredModel.api === ctx.model.api &&
+			(configuredModel.baseUrl ?? "") === (ctx.model.baseUrl ?? "");
+		const appendAllowed = !configuredModel || sameRoute;
 		const prepared = window.mode() !== "off" ? twin?.compact(ctx, event) : undefined;
+		if (prepared && "compaction" in prepared) {
+			const sessionId = ctx.sessionManager.getSessionId();
+			pendingCard = { kind: "observer", observer: prepared.observer, sessionId, durationMs: Date.now() - started };
+			return { compaction: prepared.compaction };
+		}
+		if (recoveryAttempt && !summaryModel) {
+			notice(ctx, say("Модель суммаризатора для восстановления недоступна", "Recovery summary model is unavailable"), "error");
+			clearPolicyRecovery();
+			return { cancel: true };
+		}
 		if (prepared) {
 			const sessionId = ctx.sessionManager.getSessionId();
-			if ("compaction" in prepared) {
-				pendingCard = { kind: "observer", observer: prepared.observer, sessionId, durationMs: Date.now() - started };
-				return { compaction: prepared.compaction };
-			}
 			fallbackReason = prepared.reason;
 			pendingCard = { kind: "standard", observer: prepared.observer, sessionId, fallbackReason };
-		} else if (appendEnabled) {
+		} else if (appendEnabled && !recoveryAttempt && appendAllowed) {
 			try { transport = append.prepare(ctx, event, language, capability.window); }
 			catch (error) {
 				fallbackReason = refusalReason(error);
@@ -207,7 +257,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		}
 		stage.beginCompaction(ctx, transport ? workingAppend() : workingStandard());
 		try {
-			const model = ctx.model ? { ...ctx.model, contextWindow: capability.window } : undefined;
+			const model = summaryModel ? { ...summaryModel, contextWindow: capability.window } : undefined;
 			const run = (useAppend: boolean) => summarizeCompaction(event, ctx, {
 				...(model ? { model } : {}),
 				...(useAppend && transport ? { transport } : {}),
@@ -250,7 +300,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 					...(appendDurationMs !== undefined ? { appendDurationMs } : {}),
 					...(appendAttempts ? { appendAttempts } : {}),
 					...cardUsage({ usedAppend, ...(appendUsage ? { accepted: appendUsage } : {}), ...(appendSpent ? { spent: appendSpent } : {}) }),
-					...(ctx.model ? { provider: ctx.model.provider, model: ctx.model.id } : {}),
+					...(summaryModel ? { provider: summaryModel.provider, model: summaryModel.id } : {}),
 				};
 			}
 			return compact;
@@ -426,6 +476,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	});
 	pi.on("session_start", async (event, ctx) => {
 		stage.observe("session_start", event, ctx);
+		clearPolicyRecovery();
 		twin?.reset();
 		++summarySequence;
 		pendingCard = undefined;
@@ -441,6 +492,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		if (appendEnabled) append.install(ctx); else append.dispose();
 	});
 	const switched = (ctx: ExtensionContext): void => {
+		clearPolicyRecovery();
 		twin?.reset();
 		pendingCard = undefined;
 		// Смена контекста отменяет отложенные пробуждения и начинает append заново.
@@ -521,6 +573,8 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		// Ждущий ход отпускается после смены модели: его первый запрос уходит уже новой модели.
 		finishManualCompaction(false);
 		if (manualRun) { manual(ctx, "success"); window.updateFooter(ctx); return; }
+		// При восстановлении после policy-отказа состояние снимет продолжение цели: оно же возобновит цель.
+		if (!policyRecovery.current()) window.updateFooter(ctx);
 		await window.afterCompaction(ctx);
 		external(ctx, "success", reason, event.willRetry, entry.tokensBefore);
 	});
@@ -542,15 +596,17 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		if (reason === "threshold" && !cancelled && failure !== "context-changed") {
 			thresholdFailed(ctx, failure ?? say("причина неизвестна", "unknown error"));
 		}
+		clearPolicyRecovery();
 		window.updateFooter(ctx);
 	});
 	pi.on("session_shutdown", (event, ctx) => {
 		stage.observe("session_shutdown", event, ctx);
+		clearPolicyRecovery();
 		twin?.reset();
 		++summarySequence;
 		append.dispose();
 		finishManualCompaction(false);
 	});
 
-	return execute;
+	return { execute, requestPolicyRecovery };
 }

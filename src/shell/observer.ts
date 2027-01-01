@@ -138,7 +138,6 @@ function contract(goal: ThreadGoal | undefined, session: GoalSession) {
 // полномочий или источника в этом промежутке требует новой сверки.
 function revoked(entry: SessionEntry) {
 	return entry.type === "branch_summary" || entry.type === "context_edit" || entry.type === "model_change" ||
-		(entry.type === "custom" && entry.customType === RECORD.goal && (entry.data as { kind?: string } | undefined)?.kind === "set") ||
 		(entry.type === "message" && (entry.message.role === "user" ||
 			(entry.message.role === "toolResult" && entry.message.toolName === "ask_user")));
 }
@@ -160,12 +159,13 @@ function covered(branch: SessionEntry[], state: ReturnType<typeof windowState>, 
 
 /** Ручной выбор живёт на ветке. Выключение привязано к конкретной цели, а не ко всем будущим. */
 export function createObserver(pi: ExtensionAPI, session: GoalSession, settings: SummarySettings,
-	capability: (ctx: ExtensionContext) => CompactCapability, threshold: (ctx: ExtensionContext) => number | undefined) {
+	capability: (ctx: ExtensionContext) => CompactCapability, threshold: (ctx: ExtensionContext) => number | undefined,
+	recoveringGoalId?: () => string | undefined) {
 	const service = process.env.PI_SUBAGENT_CHILD === "1" || !!process.env.PI_EVAL_SESSION_CONTRACT;
 	let pending: { cancel: () => void } | undefined;
 	function mode(ctx: ExtensionContext) {
 		const goal = session.getGoal();
-		const active = goal?.status === "active" ? goal : undefined;
+		const active = goal?.status === "active" || (goal?.status === "paused" && goal.goalId === recoveringGoalId?.()) ? goal : undefined;
 		const sessionId = ctx.sessionManager.getSessionId();
 		const entry = ctx.sessionManager.getBranch().findLast(e => e.type === "custom" && e.customType === RECORD.twinSwitch &&
 			(e.data as { sessionId?: string } | undefined)?.sessionId === sessionId);

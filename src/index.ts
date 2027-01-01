@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { GoalGate } from "./core/model.js";
 import { loadSummarySettings } from "./compaction/language.js";
 import { loadProviderRetryConfig, type ProviderRetryConfig } from "./goal/provider-retry-config.js";
+import { createPolicyRecoveryState } from "./goal/policy-recovery.js";
 import { setLanguage } from "./language.js";
 import { registerCompaction } from "./shell/compaction.js";
 import { CoreDriver } from "./shell/driver.js";
@@ -27,14 +28,15 @@ export function compose(pi: ExtensionAPI, retryConfig: ProviderRetryConfig = loa
 	let gate = (): GoalGate => "absent";
 	const tickets = registerTickets(pi, driver, () => gate());
 	let cancelDeferredWakes = (): void => {};
-	const compaction = registerCompaction(pi, settings, driver, tickets, (ctx, reason) => continuation.thresholdFailed(ctx, reason), () => gate(), () => cancelDeferredWakes(), goal);
-	const continuation = registerGoalContinuation(pi, goal, driver, tickets, retryConfig);
+	const policyRecovery = createPolicyRecoveryState();
+	const compaction = registerCompaction(pi, settings, driver, tickets, (ctx, reason) => continuation.thresholdFailed(ctx, reason), () => gate(), () => cancelDeferredWakes(), goal, policyRecovery);
+	const continuation = registerGoalContinuation(pi, goal, driver, tickets, retryConfig, compaction.requestPolicyRecovery, policyRecovery);
 	gate = continuation.gate;
 	cancelDeferredWakes = continuation.cancelDeferredWakes;
 	goal.bindRunHooks(continuation.hooks);
 	driver.bind((effect, ctx) => {
 		tickets.execute(effect);
-		compaction(effect, ctx);
+		compaction.execute(effect, ctx);
 		continuation.execute(effect, ctx);
 	});
 	return { goal };
