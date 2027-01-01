@@ -41,7 +41,7 @@ async function runScenario(scenario: Scenario) {
  const cwd = await mkdtemp(join(tmpdir(), `policy-${scenario}-`));
  const agentDir = join(cwd, "agent");
  await mkdir(agentDir, { recursive: true });
- await writeFile(join(agentDir, "settings.json"), JSON.stringify({ contextCompaction: scenario === "twin" ? { twin: true } : { summaryModel: "policy-probe/deepseek" } }));
+ await writeFile(join(agentDir, "settings.json"), JSON.stringify({ contextCompaction: scenario === "twin" ? { twin: true } : { backupSummaryModel: "policy-probe/deepseek" } }));
  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
  process.env.PI_CODING_AGENT_DIR = agentDir;
  const trace: string[] = [];

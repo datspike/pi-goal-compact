@@ -133,7 +133,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	let policyTimer: ReturnType<typeof setTimeout> | undefined;
 	const cancelPolicyTimer = (): void => { if (policyTimer) { clearTimeout(policyTimer); policyTimer = undefined; } };
 	const configuredSummaryModel = (ctx: ExtensionContext) => {
-		const spec = settings.summaryModel;
+		const spec = settings.backupSummaryModel;
 		if (!spec) return undefined;
 		const parsed = splitModelSpec(spec);
 		return parsed ? ctx.modelRegistry.find(parsed.provider, parsed.model) : undefined;
@@ -144,7 +144,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	};
 	const requestPolicyRecovery = (ctx: ExtensionContext, goalId: string): boolean => {
 		if (!session) return false;
-		const spec = settings.summaryModel;
+		const spec = settings.backupSummaryModel;
 		const model = spec ? configuredSummaryModel(ctx) : undefined;
 		if (spec && (!model || !ctx.modelRegistry.hasConfiguredAuth(model))) return false;
 		if (!spec && !twin) return false;

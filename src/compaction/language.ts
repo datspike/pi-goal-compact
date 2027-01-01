@@ -7,7 +7,7 @@ import { validateCompactCapabilityOverrides, type CompactCapabilityOverride } fr
 import type { Language } from "../language.js";
 
 export type SummaryLanguage = Language;
-export type SummarySettings = { twin?: boolean; summaryLanguage: SummaryLanguage; appendCompaction: boolean; localProxyCatalog?: boolean; compactCapabilities?: CompactCapabilityOverride[]; summaryModel?: string };
+export type SummarySettings = { twin?: boolean; summaryLanguage: SummaryLanguage; appendCompaction: boolean; localProxyCatalog?: boolean; compactCapabilities?: CompactCapabilityOverride[]; backupSummaryModel?: string };
 
 /** Reads and validates the session's global summary preferences once at extension load. */
 export function loadSummarySettings(agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent")): SummarySettings {
@@ -27,12 +27,12 @@ export function loadSummarySettings(agentDir = process.env.PI_CODING_AGENT_DIR |
 	// `language` — ключ нового расширения; `summaryLanguage` остался от прежнего и читается, если нового нет.
 	const record = config as Record<string, unknown>;
 	const key = "language" in record ? "language" : "summaryLanguage";
-	const { [key]: language = "ru", appendCompaction = true, summaryModel } = record;
+	const { [key]: language = "ru", appendCompaction = true, backupSummaryModel } = record;
 	if (language !== "ru" && language !== "en") throw new Error(`contextCompaction.${key} must be ru or en`);
 	if (typeof appendCompaction !== "boolean") throw new Error("contextCompaction.appendCompaction must be a boolean");
 	if (record.twin !== undefined && typeof record.twin !== "boolean") throw new Error("contextCompaction.twin must be a boolean");
-	if (summaryModel !== undefined && (typeof summaryModel !== "string" || !/^[^/\s]+\/[^\s]+$/.test(summaryModel))) throw new Error("contextCompaction.summaryModel must be provider/model");
-	const settingsBase = { ...(record.twin === true ? { twin: true } : {}), summaryLanguage: language, appendCompaction, ...(record.localProxyCatalog === true ? { localProxyCatalog: true } : {}), ...(typeof summaryModel === "string" ? { summaryModel } : {}) } as const;
+	if (backupSummaryModel !== undefined && (typeof backupSummaryModel !== "string" || !/^[^/\s]+\/[^\s]+$/.test(backupSummaryModel))) throw new Error("contextCompaction.backupSummaryModel must be provider/model");
+	const settingsBase = { ...(record.twin === true ? { twin: true } : {}), summaryLanguage: language, appendCompaction, ...(record.localProxyCatalog === true ? { localProxyCatalog: true } : {}), ...(typeof backupSummaryModel === "string" ? { backupSummaryModel } : {}) } as const;
 	if (!("compactCapabilities" in config)) return settingsBase;
 	const compactCapabilities = validateCompactCapabilityOverrides((config as Record<string, unknown>).compactCapabilities);
 	return { ...settingsBase, compactCapabilities };
