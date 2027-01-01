@@ -91,6 +91,8 @@ function isNonRetryableProviderLimitError(errorMessage: string): boolean {
 
 /**
  * Распознаёт временные сбои Pi и провайдеров, включая досрочное закрытие потока.
+ * `Request blocked.` приходит от сервера отдельной ошибкой до ответа модели и иногда проходит при повторе;
+ * это не отказ защитной проверки с явной причиной, поэтому его обрабатывает механизм повторов.
  * Context overflow is not transient retryable because host compaction handles that path.
  * Terminal quota, billing, and provider-limit errors are not retryable even when they contain 429 or rate-limit wording.
  */
@@ -104,7 +106,7 @@ export function isRetryableTransientError(errorMessage: string | undefined): boo
   if (isNonRetryableProviderLimitError(errorMessage)) {
     return false;
   }
-  return /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|retrying upstream|request buffer limit|reset before headers|socket hang up|ended without|stream ended before message_stop|stream disconnected before completion|provider event stream closed unexpectedly|stream closed before response\.completed|http2 request did not get a response|timed? out|timeout|terminated|retry delay/i.test(
+  return /overloaded|provider.?returned.?error|rate.?limit|too many requests|429|500|502|503|504|service.?unavailable|server.?error|internal.?error|network.?error|connection.?error|connection.?refused|connection.?lost|websocket.?closed|websocket.?error|other side closed|fetch failed|upstream.?connect|retrying upstream|request buffer limit|reset before headers|socket hang up|ended without|stream ended before message_stop|stream disconnected before completion|provider event stream closed unexpectedly|stream closed before response\.completed|http2 request did not get a response|request blocked\.(?:\s|$)|request blocked$|timed? out|timeout|terminated|retry delay/i.test(
     errorMessage,
   );
 }

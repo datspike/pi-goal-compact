@@ -20,7 +20,7 @@ const newAnswer = "Ответ только на новую реплику.";
 const secondInput = "Следующая реплика с вложением.";
 const attachment = { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==" };
 
-type Variant = "switch" | "disabled" | "escape" | "escape-during-selection" | "unknown-abort" | "plain-chat" | "chat-recovery" | "chat-manual" | "chat-manual-stale" | "chat-manual-unsafe" | "legacy-owner" | "retry-after" | "manual-after-admit" | "manual-during-selection" | "input-after-admit" | "input-after-send" | "input-after-escape" | "input-after-model-change" | "output-empty" | "output-length" | "output-cancel" | "output-mixed-cap" | "output-unsafe" | "output-goal-length" | "output-goal-empty" | "output-goal-cap";
+type Variant = "switch" | "disabled" | "request-blocked" | "escape" | "escape-during-selection" | "unknown-abort" | "plain-chat" | "chat-recovery" | "chat-manual" | "chat-manual-stale" | "chat-manual-unsafe" | "legacy-owner" | "retry-after" | "manual-after-admit" | "manual-during-selection" | "input-after-admit" | "input-after-send" | "input-after-escape" | "input-after-model-change" | "output-empty" | "output-length" | "output-cancel" | "output-mixed-cap" | "output-unsafe" | "output-goal-length" | "output-goal-empty" | "output-goal-cap";
 type StreamFailure = "stream-unexecuted" | "stream-unsafe" | "stream-shell-exit" | "stream-shell-timeout";
 const socketFailure = "terminated: other side closed (UND_ERR_SOCKET)";
 const shellOutput = "Локальная проверка отклонена.";
@@ -60,14 +60,15 @@ async function run(variant: Variant | StreamFailure, gatewayError?: string) {
       const plainFailed = explicit ? n === 1 || n === 2 : n < (variant === "chat-recovery" ? 2 : 1);
       const fixtureTool = explicit && n === 0;
       const newTurn = variant.startsWith("input-") && JSON.stringify(context).includes(newInput);
+      const step = variant === "request-blocked" && n >= 2 ? n + 1 : n;
       const message: AssistantMessage = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage,
-        stopReason: newTurn ? "stop" : unknownAbort ? "aborted" : plain ? (fixtureTool ? "toolUse" : plainFailed ? "error" : "stop") : n === 1 || n === 2 ? "error" : n === 0 || n === 3 ? "toolUse" : "stop",
+        stopReason: newTurn ? "stop" : unknownAbort ? "aborted" : plain ? (fixtureTool ? "toolUse" : plainFailed ? "error" : "stop") : step === 1 || step === 2 ? "error" : step === 0 || step === 3 ? "toolUse" : "stop",
         content: newTurn ? [{ type: "text", text: newAnswer }] : plain ? (fixtureTool ? [{ type: "toolCall", id: "manual-fixture-tool", name: "retry_fixture", arguments: {} }]
           : plainFailed ? [] : [{ type: "text", text: "Обычный ответ после повтора." }])
-          : n === 0 ? [{ type: "toolCall", id: "fixture-goal", name: "create_goal", arguments: makeGoal }]
-          : n === 3 ? [{ type: "toolCall", id: "fixture-hold", name: "report_goal_progress", arguments: hold }]
-          : n < 3 ? [] : [{ type: "text", text: "Готов полезный результат." }],
-        ...(unknownAbort ? { errorMessage: "Operation aborted" } : (plain ? plainFailed : n === 1 || n === 2) ? {
+          : step === 0 ? [{ type: "toolCall", id: "fixture-goal", name: "create_goal", arguments: makeGoal }]
+          : step === 3 ? [{ type: "toolCall", id: "fixture-hold", name: "report_goal_progress", arguments: hold }]
+          : step < 3 ? [] : [{ type: "text", text: "Готов полезный результат." }],
+        ...(unknownAbort ? { errorMessage: "Operation aborted" } : (plain ? plainFailed : step === 1 || step === 2) ? {
           errorMessage: gatewayError ?? `${variant === "retry-after" ? "Server requested 60s retry delay (max: 15s). " : ""}503 {"error":{"code":"server_is_overloaded"}}`,
         } : {}) };
       if (output) {
@@ -237,6 +238,15 @@ test("SDK: после 503 с empty_stream цель повторяет запро
     assert.equal(requests[1]?.context, requests[3]?.context);
     assert.equal(rows.filter(entry => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "create_goal").length, 1);
   }
+});
+
+test("SDK: Request blocked. повторяется на той же модели", { timeout: 15_000 }, async () => {
+  const { requests, rows, model } = await run("request-blocked", "Request blocked.");
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests.map(request => request.model), Array(4).fill(astra));
+  assert.equal(model, astra);
+  assert.equal(rows.filter(entry => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "create_goal").length, 1);
+  assert.ok(rows.some(entry => entry.type === "message" && entry.message.role === "assistant" && entry.message.content.some(part => part.type === "text" && part.text === "Готов полезный результат.")));
 });
 
 test("SDK: 503 с auth_unavailable без причины не открывает длинные повторы", async () => {

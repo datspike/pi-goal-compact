@@ -10,6 +10,7 @@ import {
   isAssistantContextOverflow,
   isContextOverflowError,
   isErrorAssistantMessage,
+  isPolicyRefusalError,
   createRecoveryPendingAttention,
   isProviderLimitError,
   isRetryableTransientError,
@@ -100,6 +101,14 @@ test("isRetryableTransientError mirrors host retry classification", () => {
   );
   assert.equal(isRetryableTransientError("context_length_exceeded"), false);
   assert.equal(isRetryableTransientError("invalid api key"), false);
+});
+
+test("Request blocked. считается временным отказом провайдера, а не решением защитной проверки", () => {
+  assert.equal(isRetryableTransientError("Request blocked."), true);
+  assert.equal(isRetryableTransientError("stream disconnected before completion: Request blocked."), true);
+  assert.equal(isRetryableTransientError("Request blocked"), true);
+  assert.equal(isRetryableTransientError("Request blocked by policy."), false);
+  assert.equal(isPolicyRefusalError("Request blocked."), false);
 });
 
 const terminalProviderLimitErrors = [
