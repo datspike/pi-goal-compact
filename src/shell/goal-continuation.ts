@@ -12,12 +12,14 @@ import {
   isAssistantContextOverflow,
   isContextOverflowError,
   isErrorAssistantMessage,
+  isPolicyRefusalError,
   isProviderLimitError,
   isRecoveryPendingAttention,
   isSuccessfulAssistantTurn,
   type AssistantErrorMessage,
 } from "../goal/recovery.js";
 import { createSubagentWatch } from "../goal/subagent-watch.js";
+import type { PolicyRecoveryState } from "../goal/policy-recovery.js";
 import { CUSTOM_ENTRY_TYPE, type ThreadGoal } from "../goal/types.js";
 import { rejectedBusyRpc } from "./input.js";
 import type { CoreDriver } from "./driver.js";
@@ -41,7 +43,7 @@ const asGate = (reason: HoldReason): GoalGate => reason === "subagents" ? "held"
  * провайдера, удачный повтор PiRetry, запуск сессии, смена ветки, сжатие. Решает, продолжать ли,
  * ядро; здесь — разрешение цели, тексты и связь с Pi.
  */
-export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession, driver: CoreDriver, tickets: Tickets, retryConfig: ProviderRetryConfig = { enabled: false, windowMs: 900_000, allowSwitch: true }) {
+export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession, driver: CoreDriver, tickets: Tickets, retryConfig: ProviderRetryConfig = { enabled: false, windowMs: 900_000, allowSwitch: true }, startPolicyRecovery?: (ctx: ExtensionContext, goalId: string) => boolean, policyRecovery?: PolicyRecoveryState) {
   // После отказа устаревшему билету Pi присылает обычный aborted; сохраняем источник
   // до agent_end, иначе цель примет наш технический отказ за Esc владельца.
   let selfAbortRun = false;
@@ -115,7 +117,9 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
   };
 
   const deferredWakes = new Set<ReturnType<typeof setTimeout>>();
+  let policyResumeTimer: ReturnType<typeof setTimeout> | undefined;
   const cancelDeferredWakes = (): void => {
+    if (policyResumeTimer) { clearTimeout(policyResumeTimer); policyResumeTimer = undefined; }
     for (const timer of deferredWakes) clearTimeout(timer);
     deferredWakes.clear();
   };
@@ -196,6 +200,7 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
       providerLimit.schedule(goalId);
       session.status.refreshUi(ctx);
     },
+    startPolicyRecovery: (ctx, goal) => startPolicyRecovery?.(ctx, goal.goalId) ?? false,
   });
 
   /** Переполнение окна: Pi сожмёт и повторит сам, цель ждёт его итога. */
@@ -336,9 +341,45 @@ export function registerGoalContinuation(pi: ExtensionAPI, session: GoalSession,
     return { entries: [...event.entries, entry], continue: true };
   });
 
+  /** Снимает паузу после сводки на другой модели и будит работу, когда документ цели уже синхронизирован. */
+  const resumeAfterPolicyCompaction = (ctx: ExtensionContext, goalId: string): void => {
+    cancelDeferredWakes();
+    const deadline = Date.now() + 3000;
+    const tryResume = (): void => {
+      policyResumeTimer = undefined;
+      const goal = session.getGoal();
+      if (!goal || goal.goalId !== goalId || goal.status !== "paused" || goal.pause?.kind !== "recovery" ||
+        !isPolicyRefusalError(goal.pause.reason)) return;
+      const blocked = session.resumeGateFailure();
+      if (blocked) {
+        if (Date.now() < deadline) {
+          policyResumeTimer = setTimeout(tryResume, 20);
+          policyResumeTimer.unref?.();
+        } else if (ctx.hasUI) ctx.ui.notify(blocked.message, "warning");
+        return;
+      }
+      try { session.resumePausedGoal(ctx); }
+      catch {
+        if (Date.now() < deadline) { policyResumeTimer = setTimeout(tryResume, 20); policyResumeTimer.unref?.(); }
+        return;
+      }
+      wakeLater(ctx);
+    };
+    policyResumeTimer = setTimeout(tryResume, 0);
+    policyResumeTimer.unref?.();
+  };
+
   pi.on("session_compact", (event, ctx) => {
     failedThresholdGoal = undefined;
     recoveryRuntime.onSessionCompact();
+    const policyAttempt = policyRecovery?.current();
+    if (policyAttempt && policyRecovery) {
+      policyRecovery.clear(policyAttempt.goalId);
+      if (policyAttempt.requested) {
+        resumeAfterPolicyCompaction(ctx, policyAttempt.goalId);
+        return;
+      }
+    }
     // Pi повторит прерванный запрос сам; ход после сжатия по запросу агента продолжит билет контрольной точки.
     if (!event.willRetry && !recoveryPhaseBlocksContinuation(session.recovery.phase)) wakeLater(ctx);
   });

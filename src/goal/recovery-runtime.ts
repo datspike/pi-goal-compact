@@ -8,7 +8,7 @@ import {
   type GoalRecoveryMachineState,
   type RecoveryAction,
 } from "./recovery-machine.js";
-import { isProviderLimitError, type AssistantErrorMessage } from "./recovery.js";
+import { isPolicyRefusalError, isProviderLimitError, type AssistantErrorMessage } from "./recovery.js";
 import type { ThreadGoal } from "./types.js";
 
 interface RecoveryRuntimeDeps<TContext> {
@@ -20,6 +20,7 @@ interface RecoveryRuntimeDeps<TContext> {
   refreshUi: (ctx: TContext) => void;
   maybeContinue: (ctx: TContext) => void;
   scheduleProviderLimitAutoResume: (goalId: string, ctx: TContext) => void;
+  startPolicyRecovery?: (ctx: TContext, goal: ThreadGoal, message: AssistantErrorMessage) => boolean;
 }
 
 export function createGoalRecoveryRuntime<TContext>(deps: RecoveryRuntimeDeps<TContext>) {
@@ -62,6 +63,9 @@ export function createGoalRecoveryRuntime<TContext>(deps: RecoveryRuntimeDeps<TC
     const wasProviderLimit = isProviderLimitError(message.errorMessage);
     const action = planRecoveryForAssistantError(deps.getRecoveryState(), message);
     applyRecoveryAction(action, ctx);
+    if (action.type === "pause" && isPolicyRefusalError(message.errorMessage)) {
+      deps.startPolicyRecovery?.(ctx, goal, message);
+    }
     const currentGoal = deps.getGoal();
     if (
       wasProviderLimit &&

@@ -12,6 +12,8 @@ export interface WindowMode {
 	readonly mode: () => ContextMode;
 	readonly policy: (ctx: ExtensionContext) => ReturnType<typeof resolvePolicy>;
 	readonly capability: (ctx: ExtensionContext) => ReturnType<typeof resolveCompactCapability>;
+	/** Вместимость отдельной модели, например суммаризатора после отказа провайдера. */
+	readonly capabilityFor: (ctx: ExtensionContext, model: NonNullable<ExtensionContext["model"]>) => ReturnType<typeof resolveCompactCapability>;
 	/** Pi меняет модель по просьбе самого расширения: это не выбор владельца. */
 	readonly isInternalTransition: () => boolean;
 	readonly restore: (ctx: ExtensionContext) => Promise<void>;
@@ -36,8 +38,7 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 	// Для рабочего окна и сводки используем один и тот же маршрут. Временное
 	// окно модели и цена токена не подтверждают её вместимость.
 	const declared = (ctx: ExtensionContext) => ctx.model && ctx.modelRegistry.find(ctx.model.provider, ctx.model.id)?.contextWindow;
-	const service = (ctx: ExtensionContext) => {
-		const model = ctx.model;
+	const serviceFor = (ctx: ExtensionContext, model: ExtensionContext["model"]) => {
 		const registered = model && ctx.modelRegistry.find(model.provider, model.id);
 		const manual = model && overrides.some(o => o.provider === model.provider && o.model === model.id && o.baseUrl === model.baseUrl);
 		const base = model ? resolveCompactCapability(model, registered?.contextWindow, overrides)
@@ -47,7 +48,9 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 		return { reason: result.reason, capability: result.window
 			? { window: result.window, source: result.reason, outputLimitEnforced: false } : base };
 	};
+	const service = (ctx: ExtensionContext) => serviceFor(ctx, ctx.model);
 	const capability = (ctx: ExtensionContext) => service(ctx).capability;
+	const capabilityFor = (ctx: ExtensionContext, model: NonNullable<ExtensionContext["model"]>) => serviceFor(ctx, model).capability;
 	const resolved = (ctx: ExtensionContext) => {
 		const route = capability(ctx);
 		// Pi запускает сжатие по contextWindow модели, не по цифре в статусе.
@@ -156,6 +159,7 @@ export function createWindowMode(pi: ExtensionAPI, say: Say, overrides: readonly
 		},
 		policy,
 		capability,
+		capabilityFor,
 		isInternalTransition: () => internalModelTransition,
 		updateFooter,
 		async restore(ctx) {

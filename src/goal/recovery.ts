@@ -74,6 +74,11 @@ export function isContextOverflowError(errorMessage: string | undefined): boolea
   );
 }
 
+/** Провайдер отклонил запрос защитной проверкой; такой отказ не повторяют тем же контекстом. */
+export function isPolicyRefusalError(errorMessage: string | undefined): boolean {
+  return /\bcyber_policy\b|possible cybersecurity risk|flagged for possible cybersecurity/i.test(errorMessage ?? "");
+}
+
 export function isProviderLimitError(errorMessage: string | undefined): boolean {
   return /GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|usage limit has been reached|available balance|insufficient_quota|out of budget|quota exceeded|billing/i.test(
     errorMessage ?? "",

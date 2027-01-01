@@ -109,6 +109,8 @@ If compaction is saved but the new model cannot be applied or the compacted cont
 
 If threshold compaction fails twice in a row during an active goal, the extension stops the run and pauses the goal. The pause reason includes the last failure. Check `/context status`, switch models if necessary, run `/compact`, then resume with `/gr` after success. Cancellation, manual attempts and retries within one request do not count as separate failures. A saved summary resets the count; a regular model response does not.
 
+If the provider rejects an active goal request with a policy check (for example `cyber_policy` or a suspected cybersecurity risk), the goal pauses with the refusal reason. The extension makes one attempt to replace the window through regular compaction: first it uses a ready twin summary for the same goal, and otherwise produces a summary with `contextCompaction.summaryModel`. The model that refused does not make the summary, and the active model stays unchanged. After the summary is saved and the goal document is synchronized, the pause is lifted and the same goal takes its next work step by itself. If the summary fails, the summary model is unavailable or the ready memory does not fit, the goal stays paused without an automatic retry; a repeated refusal on the summary model also leaves the pause.
+
 ### Window modes
 
 - `economy` — the default: a window of at most 272 thousand tokens; Pi starts compacting at about 256 thousand.
@@ -141,7 +143,7 @@ A child report is evidence, not an instruction. Its wake signal does not invalid
 
 The twin neither changes when Pi compacts nor gives advice. Its ready history replaces the standard summary. Original requests and clarifications come directly from the journal. Pi keeps the recent tail, and the extension adds the agreement for an open goal. Handover checks the actual cut point, not the estimate. If the goal has a plan, the summary includes its latest recorded excerpt with a freshness flag and decision rationales. The narrative may lag behind it.
 
-If the summary is missing, stale, oversized, leaves a gap before the tail, or you supplied custom instructions, Pi uses standard compaction without waiting. The twin takes precedence over append. A background request may cost money even on fallback. The `observer` field of `goal-compact-compact-metrics` tracks preparation separately from the fallback cost. To disable the feature entirely, set `"twin": false` and reload.
+If the summary is missing, stale, oversized, leaves a gap before the tail, or you supplied custom instructions, Pi uses standard compaction without waiting. The twin takes precedence over append. A background request may cost money even on fallback. The `observer` field of `goal-compact-compact-metrics` tracks preparation separately from the fallback cost. A goal pause record does not invalidate a ready twin summary; a changed agreement, another goal or a new owner message still require fresh context. To disable the feature entirely, set `"twin": false` and reload.
 
 ## Settings
 
@@ -162,6 +164,7 @@ Language and the compaction window are set in Pi's `settings.json`:
 - `/context status` shows the summary window and its source. Manual entries win. Only an unambiguous Codex entry with a matching slug, display name, full budget metadata, normal window and output limit matching Pi can supply `max_context_window`. This is a declaration, not a measured limit. While loading, on failure or mismatch, Pi limits apply. Direct Codex is separate.
 - `compactCapabilities` — verified windows matched by exact `provider`, `model`, and `baseUrl`. Supply `contextWindow` and evidence in `source`. For summaries this entry replaces the registry window. By default the full model output maximum is reserved; set `outputLimitEnforced: true` to reserve only the requested limit when the route actually enforces it.
 - `appendCompaction` permits append but does not enable it: `false` and `true` both leave the mode off until the owner turns it on in the window with `/context append on`. This extension does not change the working installation or its settings.
+- `summaryModel` — optional `provider/model` string for standard compaction summaries. The active model and its selected reasoning level do not change; append is not used with a different summary model. Without this setting summaries use the active model as before. On a policy refusal of an active goal this setting or a ready twin summary enables automatic recovery.
 
 Goal behavior is configured in `goal-reports.json`: globally in Pi's agent directory and per project in `.pi/goal-reports.json`. The project file overrides only the fields it names; feature switches are merged one by one.
 

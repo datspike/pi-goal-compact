@@ -20,7 +20,7 @@ const JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla
 const JAR_SHA256 = "e1f11b75c4b5bc4478ba0ac5cb6ae28e40a01b0016bc33e0aa97da22dfdbcd7f";
 
 interface Run {
-  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "Delegation" | "OwnerQueue" | "Brief";
+  model: "Continuation" | "Agreement" | "ModelTransfer" | "ProviderRetry" | "Recovery" | "PolicyRecovery" | "Delegation" | "OwnerQueue" | "Brief";
   bug: string;
   /** Имя нарушенного свойства или null для исправной модели. */
   expect: string | null;
@@ -93,6 +93,15 @@ export const RUNS: readonly Run[] = [
   { model: "Recovery", bug: "lostGoal", expect: "P25_SameGoalOnce", meaning: "после сохранения продолжена другая цель" },
   { model: "Recovery", bug: "doubleDelivery", expect: "P25_SameGoalOnce", meaning: "Pi и расширение оба продолжают ход" },
   { model: "Recovery", bug: "silentStop", expect: "P26_VisibleStop", meaning: "остановка не объяснена владельцу" },
+  { model: "PolicyRecovery", bug: "none", expect: null, meaning: "исправная модель восстановления после policy-отказа" },
+  { model: "PolicyRecovery", bug: "sameModel", expect: "P35_NoActiveModelSummary", meaning: "сводка после отказа снова уходит активной модели" },
+  { model: "PolicyRecovery", bug: "switchModel", expect: "P36_ActiveModelKept", meaning: "восстановление меняет активную модель" },
+  { model: "PolicyRecovery", bug: "resumeChanged", expect: "P37_SameGoalOnlyResume", meaning: "возобновляется подменённая цель" },
+  { model: "PolicyRecovery", bug: "resumeBeforeProjection", expect: "P38_ResumeAfterProjection", meaning: "возобновление до синхронизации документа" },
+  { model: "PolicyRecovery", bug: "resumeOnFail", expect: "P39_FailureStaysPaused", meaning: "неудачная сводка снимает паузу" },
+  { model: "PolicyRecovery", bug: "repeatAfterFailure", expect: "P40_BoundedAttempts", meaning: "попытка сводки повторяется сверх предела" },
+  { model: "PolicyRecovery", bug: "continueWhilePaused", expect: "P41_WorkOnlyActive", meaning: "работа идёт до возобновления цели" },
+  { model: "PolicyRecovery", bug: "resumeBeforeSaved", expect: "P42_OnlyAfterSaved", meaning: "возобновление до сохранения сводки" },
 ];
 
 function sha256(path: string): string {
