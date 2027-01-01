@@ -93,11 +93,11 @@ describe("compact budget", () => {
 });
 
 describe("compact capability settings", () => {
-	test("keeps the old settings shape when compactCapabilities is absent", () => {
+	test("игнорирует прежнюю настройку append и читает язык сводки", () => {
 		const dir = mkdtempSync(join(tmpdir(), "compaction-budget-settings-"));
 		try {
 			writeFileSync(join(dir, "settings.json"), JSON.stringify({ contextCompaction: { summaryLanguage: "en", appendCompaction: false } }));
-			expect(loadSummarySettings(dir)).toEqual({ summaryLanguage: "en", appendCompaction: false });
+			expect(loadSummarySettings(dir)).toEqual({ summaryLanguage: "en" });
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -107,7 +107,7 @@ describe("compact capability settings", () => {
 		const dir = mkdtempSync(join(tmpdir(), "compaction-budget-settings-"));
 		try {
 			writeFileSync(join(dir, "settings.json"), JSON.stringify({ contextCompaction: { compactCapabilities: [override] } }));
-			expect(loadSummarySettings(dir)).toEqual({ summaryLanguage: "ru", appendCompaction: true, compactCapabilities: [override] });
+			expect(loadSummarySettings(dir)).toEqual({ summaryLanguage: "ru", compactCapabilities: [override] });
 			writeFileSync(join(dir, "settings.json"), JSON.stringify({ contextCompaction: { compactCapabilities: [override, override] } }));
 			expect(() => loadSummarySettings(dir)).toThrow("duplicates");
 			writeFileSync(join(dir, "settings.json"), JSON.stringify({ contextCompaction: { compactCapabilities: {} } }));

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { InMemoryCredentialStore, createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { compose } from "../../src/index.js";
+import { COMPACT_CARD_TYPE, formatCompactCard, type SavedCompactCardData } from "../../src/compaction/card.js";
 
 const usage = { input: 100, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 101, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const objective = "Проверить замену окна после отказа защитной проверки.";
@@ -108,11 +109,13 @@ async function runScenario(scenario: Scenario) {
    assert.ok(await waitFor(() => trace.filter(item => item.startsWith("astra:work")).length >= 4 && goal?.reports.getState().awaitingUser === true));
    await new Promise(resolve => setTimeout(resolve, 80));
   }
+  const cardEntry = manager.getBranch().findLast(entry => entry.type === "custom" && entry.customType === COMPACT_CARD_TYPE);
   return {
    trace, notices, goal: goal?.getGoal(),
    awaitingUser: goal?.reports.getState().awaitingUser ?? false,
    model: session.model?.id,
    compactions: manager.getBranch().filter(entry => entry.type === "compaction").length,
+   card: cardEntry?.type === "custom" ? cardEntry.data as SavedCompactCardData : undefined,
    astraWork: trace.filter(item => item.startsWith("astra:work")).length,
    deepseekSummary: trace.filter(item => item.startsWith("deepseek:summary")).length,
    astraSummary: trace.filter(item => item.startsWith("astra:summary")).length,
@@ -140,7 +143,7 @@ test("настоящий SDK: обычная сводка идёт через De
  assert.equal(result.astraWork, 3);
 });
 
-test("настоящий SDK: готовая сводка двойника позволяет пережить policy-отказ без сводки на Astra", { timeout: 25000 }, async () => {
+test("настоящий SDK: готовая сводка суммаризатора позволяет пережить policy-отказ без сводки на Astra", { timeout: 25000 }, async () => {
  const result = await runScenario("twin");
  assert.ok(result.awaitingUser, JSON.stringify(result));
  assert.ok(result.trace.some(item => item.startsWith("astra:observer")), JSON.stringify(result));
@@ -149,6 +152,10 @@ test("настоящий SDK: готовая сводка двойника по�
  assert.equal(result.astraWork, 5);
  assert.equal(result.model, "astra");
  assert.equal(result.compactions, 1);
+ assert.ok(result.card?.kind === "observer" && result.card.observer);
+ const card = formatCompactCard(result.card, "ru");
+ assert.match(card.line, /^◆ Суммаризатор · запросов: [1-9]\d* · \$0\.0000 · .* → сводка .* · передача: \d+ ms$/);
+ assert.ok(card.details.includes("модель суммаризатора: policy-probe/astra"));
 });
 
 test("настоящий SDK: повторный policy-отказ на модели сводки оставляет цель на паузе без новых ходов", { timeout: 20000 }, async () => {

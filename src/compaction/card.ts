@@ -4,8 +4,6 @@ import { Text } from "@earendil-works/pi-tui";
 /** Карточка итога compact: сохраняется в сессии после compaction и рисуется в ленте Pi. */
 export const COMPACT_CARD_TYPE = RECORD.card;
 
-export type CompactCardKind = "append" | "standard" | "observer";
-
 export interface CompactCardUsage {
 	input?: number;
 	cacheRead?: number;
@@ -14,11 +12,11 @@ export interface CompactCardUsage {
 
 export interface CompactCardData {
     version: 2;
-    kind: CompactCardKind;
-    /** Запросы двойника за окно: cost — известная часть в долларах, unknown — число запросов без цены. */
+    kind: "standard" | "observer";
+    /** Запросы суммаризатора за окно: cost — известная часть в долларах, unknown — число запросов без цены. */
     observer?: { calls: number; unknown: number; cost: number; preparationMs: number; model: string;
         parts?: { memory: number; plan: number; sources: number; files: number } };
-    /** Почему вместо append или сводки двойника выполнено обычное сжатие. */
+    /** Почему вместо готовой фоновой сводки выполнено обычное сжатие. */
     fallbackReason?: string;
     trigger?: string;
     provider?: string;
@@ -26,35 +24,20 @@ export interface CompactCardData {
     tokensBefore?: number;
     /** Оценка размера summary в токенах; хвост контекста сюда не входит. */
     summaryTokens?: number;
-    /** Время standard compact; appendDurationMs остаётся отдельным. */
     durationMs?: number;
-    appendDurationMs?: number;
-    appendUsage?: CompactCardUsage;
-    /** Сколько всего попыток append ушло в модель: повтор тоже тратит бюджет и его видно в карточке. */
-    appendAttempts?: number;
-    appendCacheStatus?: string;
     repairAttempts?: number;
-    /** Расход выбранного режима. При запасной сводке запросы двойника учтены отдельно. */
+    /** Расход выбранного режима. При запасной сводке фоновые запросы учтены отдельно. */
     usage?: CompactCardUsage;
 }
 
-/**
- * Какие usage попадают в карточку.
- * Стоимость всегда считается по всем попыткам, а доля кэша при удачном append — по принятой:
- * после повтора это разные числа, и по общей сумме кэш выглядел бы хуже, чем он есть.
- */
-export function cardUsage(input: { usedAppend: boolean; accepted?: CompactCardUsage; spent?: CompactCardUsage }): { appendUsage?: CompactCardUsage } {
-	if (input.usedAppend) {
-		const accepted = input.accepted;
-		if (!accepted) return {};
-		// Отдельное поле нужно только тогда, когда принятая попытка дешевле общих попыток:
-		// иначе карточка показала бы одну и ту же сумму дважды как расход и как расход append.
-		const spent = input.spent;
-		const same = spent !== undefined && spent.input === accepted.input && (spent.cacheRead ?? 0) === (accepted.cacheRead ?? 0) && (spent.cost?.total ?? 0) === (accepted.cost?.total ?? 0);
-		return same ? {} : { appendUsage: accepted };
-	}
-	return input.spent ? { appendUsage: input.spent } : {};
-}
+/** Прежние поля нужны только для отрисовки уже сохранённых карточек, не для новых записей. */
+export type SavedCompactCardData = Omit<CompactCardData, "kind"> & {
+    kind: CompactCardData["kind"] | "append";
+    appendDurationMs?: number;
+    appendUsage?: CompactCardUsage;
+    appendAttempts?: number;
+    appendCacheStatus?: string;
+};
 
 export interface CompactCardText {
 	line: string;
@@ -82,7 +65,7 @@ export function observerPrice(amount: number | undefined, language: "ru" | "en")
     return amount > 0 && amount < 0.0001 ? "<$0.0001" : `$${amount.toFixed(4)}`;
 }
 
-function observerCard(data: CompactCardData, ru: boolean, context: string, size: string): CompactCardText {
+function observerCard(data: SavedCompactCardData, ru: boolean, context: string, size: string): CompactCardText {
     const { observer } = data;
     const fallback = data.kind === "standard";
     const language = ru ? "ru" : "en";
@@ -137,7 +120,7 @@ function observerCard(data: CompactCardData, ru: boolean, context: string, size:
     return { line: `◆ ${line.join(" · ")}`, details, tone: fallback ? "warning" : "normal" };
 }
 
-export function formatCompactCard(data: CompactCardData, language: "ru" | "en"): CompactCardText {
+export function formatCompactCard(data: SavedCompactCardData, language: "ru" | "en"): CompactCardText {
     const ru = language === "ru";
     const withObserver = data.kind === "observer" || (data.kind === "standard" && data.observer);
     const size = `${tokens(data.tokensBefore)} → ${withObserver && ru ? "сводка" : "summary"} ${tokens(data.summaryTokens, true)}`;
@@ -189,7 +172,7 @@ export function formatCompactCard(data: CompactCardData, language: "ru" | "en"):
 }
 
 /** Компонент ленты Pi: свёрнутая строка или строка с подробностями при раскрытии. */
-export function renderCompactCard(data: CompactCardData, expanded: boolean, theme: { fg(color: string, text: string): string }, language: "ru" | "en"): Text {
+export function renderCompactCard(data: SavedCompactCardData, expanded: boolean, theme: { fg(color: string, text: string): string }, language: "ru" | "en"): Text {
 	const card = formatCompactCard(data, language);
 	const lines = [theme.fg(card.tone === "warning" ? "warning" : "accent", card.line), ...(expanded ? card.details.map((detail) => theme.fg("dim", `  ${detail}`)) : [])];
 	return new Text(lines.join("\n"), 1, 0);

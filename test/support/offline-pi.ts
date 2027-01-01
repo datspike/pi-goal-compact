@@ -27,8 +27,6 @@ export type ProbeScript = {
   lastStep: number;
   /** Промежуточные ходы, где прогон тоже заканчивается текстом `PROBE_DONE`, — точки остановки процесса. */
   stopSteps?: number[];
-  /** Офлайн-подстановка Responses: вызывает окончательный payload hook для проверки append. */
-  append?: boolean;
 };
 
 export type Row = {
@@ -71,9 +69,8 @@ export default function(pi) {
   pi.registerTool({ name: "ask_user", defaultActive: process.env.PROBE_QUESTION_DISABLED !== "1", label: "Fixture question", description: "Return a deterministic UI answer", parameters: Type.Object({}),
     async execute() { return { content: [{ type: "text", text: "User answered: A" }], details: { mode: "single", cancelled: false, response: { kind: "selection", selections: ["A"] } } }; }
   });
-  pi.registerProvider("probe", { api: script.append ? "openai-responses" : "probe", baseUrl: "http://127.0.0.1:1", apiKey: "offline", models: [{ id: "offline", name: "Offline", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 1024 }],
-    streamSimple(model, context, options) {
-      const respond = () => {
+  pi.registerProvider("probe", { api: "probe", baseUrl: "http://127.0.0.1:1", apiKey: "offline", models: [{ id: "offline", name: "Offline", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 1024 }],
+    streamSimple(model, context) {
       const tools = getCurrentTools(context.messages).map(tool => tool.name);
       const base = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now() };
       const window = JSON.stringify(context.messages);
@@ -95,18 +92,6 @@ export default function(pi) {
       const input = script.heavySteps.includes(step) ? 256500 : 100;
       const content = call ? [{ type: "toolCall", id: "probe-" + step, name: call[0], arguments: call[1] }] : [{ type: "text", text: step === script.lastStep || (script.stopSteps ?? []).includes(step) ? "${PROBE_DONE}" : "Шаг выполнен." }];
       return reply({ ...base, stopReason: call ? "toolUse" : "stop", content, usage: usage(input) });
-      };
-      if (!script.append) return respond();
-      const stream = createAssistantMessageEventStream();
-      queueMicrotask(async () => {
-        try {
-          await options?.onPayload?.({ model: model.id, max_output_tokens: options?.maxTokens, input: context.messages, tools: context.messages.filter(m => m.role === "system").flatMap(m => m.toolsAdded ?? []) }, model);
-          for await (const event of respond()) stream.push(event);
-        } catch (error) {
-          stream.push({ type: "error", reason: "error", error: { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), content: [], stopReason: "error", errorMessage: String(error), usage: usage(0) } });
-        } finally { stream.end(); }
-      });
-      return stream;
     }
   });
 }
@@ -123,8 +108,6 @@ type StartOptions = {
   reload?: boolean;
   /** Первая реплика; без засева по умолчанию «Run offline probe.», с засевом — никакой. */
   prompt?: string;
-  /** Команды Pi до первой реплики, например `/context append on`. */
-  commands?: readonly string[];
   /** Команда перед первым сообщением; ответ RPC ждём до отправки реплики. */
   command?: string;
   /** Начальный выбор инструментов владельца до появления цели. */
@@ -144,7 +127,7 @@ export async function withProbe(script: ProbeScript, run: (start: (name: string,
   }
 }
 
-async function startPi(root: string, script: ProbeScript, name: string, { seed, reload = false, prompt, commands = [], command, questionDisabled = false, extensions = [EXTENSION] }: StartOptions): Promise<Row[]> {
+async function startPi(root: string, script: ProbeScript, name: string, { seed, reload = false, prompt, command, questionDisabled = false, extensions = [EXTENSION] }: StartOptions): Promise<Row[]> {
   const home = join(root, name);
   mkdirSync(home);
   const fixture = join(home, "fixture.ts");
@@ -183,10 +166,7 @@ async function startPi(root: string, script: ProbeScript, name: string, { seed, 
       });
       child.on("error", reject);
       child.on("exit", (code) => reject(new Error(`${name}: Pi завершился с кодом ${code}: ${errors.slice(-1200)}`)));
-      if (commands.length > 0) {
-        for (const text of commands) send(text);
-        if (message) send(message);
-      } else if (command) send(command, "probe-command");
+      if (command) send(command, "probe-command");
       else if (message) send(message);
     });
     return readFileSync(session, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Row);

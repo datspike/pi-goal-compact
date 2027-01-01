@@ -1,14 +1,13 @@
 import { createObserver } from "./observer.js";
 import type { GoalSession } from "./goal-session.js";
 import { stripGoalTerminalControls } from "../goal/report-schema.js";
-import { AppendRoute } from "./append-route.js";
 import { goalFeatures, loadGoalReportPolicySync } from "../goal/goal-report-config.js";
 import { registerModelTransfer } from "./model-transfer.js";
 import type { GoalGate } from "../core/model.js";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import { appendAudit, type AuditEntry, type AuditOrigin, type AuditReason } from "../compaction/audit.js";
-import { COMPACT_CARD_TYPE, cardUsage, estimateSummaryTokens, renderCompactCard, type CompactCardData } from "../compaction/card.js";
+import { COMPACT_CARD_TYPE, estimateSummaryTokens, renderCompactCard, type CompactCardData, type SavedCompactCardData } from "../compaction/card.js";
 import {
 	buildInstructions,
 	buildLedger,
@@ -19,10 +18,9 @@ import {
 } from "../compaction/checkpoint.js";
 import type { SummarySettings } from "../compaction/language.js";
 import { appendMetrics, metricsFromCard } from "../compaction/metrics.js";
-import { recordAppendSwitch, restoreAppendSwitch, restoreMode } from "../compaction/session-mode.js";
+import { restoreMode } from "../compaction/session-mode.js";
 import type { ContextMode } from "../compaction/policy.js";
-import type { Usage } from "@earendil-works/pi-ai";
-import { combineUsage, summarizeCompaction, summarizeTree } from "../compaction/summary.js";
+import { summarizeCompaction, summarizeTree } from "../compaction/summary.js";
 import type { CoreEffect, CompactionReason } from "../core/model.js";
 import { createRequestStage, REQUEST_STAGE_EVENTS, type RequestStageEvent } from "../request-stage/index.js";
 import { LEGACY_RECORD_NAMES, RECORD } from "../records.js";
@@ -37,18 +35,6 @@ import { createPolicyRecoveryState, splitModelSpec, type PolicyRecoveryState } f
 import { isPolicyRefusalError } from "../goal/recovery.js";
 
 const workingStandard = (): string => say("Compact: стандартная сводка", "Compact: standard summary");
-const workingAppend = (): string => say("Compact: append по кэшу последнего запроса", "Compact: append on the last request cache");
-/** Коды отказа маршрута append в слова владельцу: причина видна в карточке и в журнале. */
-const APPEND_REFUSAL_REASONS: Readonly<Record<string, string>> = {
-	APPEND_CAPTURE_UNAVAILABLE: "no-captured-request",
-	APPEND_ROUTE_CHANGED: "route-changed",
-	APPEND_BRANCH_CHANGED: "branch-changed",
-	APPEND_CONTEXT_CHANGED: "context-changed",
-	APPEND_SOURCE_UNAVAILABLE: "sources-unavailable",
-	APPEND_PAYLOAD_MISMATCH: "payload-mismatch",
-	APPEND_PAYLOAD_TOO_LARGE: "request-too-large",
-	APPEND_OUTPUT_LIMIT_MISMATCH: "output-limit-mismatch",
-};
 /** Паузы перед повторами запроса сводки: разовый сбой сети или провайдера не должен срывать сжатие. */
 const SUMMARY_RETRY_DELAYS_MS: readonly number[] = [1000, 4000];
 /** Сколько слов провайдера о сбое сохранять в журнале и уведомлении. */
@@ -67,8 +53,6 @@ const CONTEXT_COMPLETIONS: readonly ContextCompletion[] = [
 	{ value: "twin off", label: "twin off", description: "Выключить суммаризатор до следующей цели" },
 	{ value: "twin status", label: "twin status", description: "Показать режим суммаризатора" },
 	{ value: "twin show", label: "twin show", description: "Показать последнюю сводку" },
-	{ value: "append on", label: "append on", description: "Включить append-сводку на это окно до /new" },
-	{ value: "append off", label: "append off", description: "Выключить append-сводку в этом окне" },
 ];
 const ENGLISH_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	status: "Show the current mode, window and threshold",
@@ -80,8 +64,6 @@ const ENGLISH_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	"twin off": "Disable the summarizer until the next goal",
 	"twin status": "Show summarizer status",
 	"twin show": "Show the latest summary",
-	"append on": "Enable append summaries for this window until /new",
-	"append off": "Disable append summaries in this window",
 };
 
 export function getContextArgumentCompletions(prefix: string, language: "ru" | "en" = "ru"): ContextCompletion[] | null {
@@ -99,7 +81,7 @@ function routeOf(ctx: ExtensionContext): string {
 	return JSON.stringify(model ? [model.provider, model.id, model.api, model.baseUrl ?? ""] : null);
 }
 
-type PendingCard = Pick<CompactCardData, "kind" | "observer" | "provider" | "model" | "durationMs" | "appendDurationMs" | "repairAttempts" | "fallbackReason" | "appendCacheStatus" | "appendUsage" | "appendAttempts"> & { sessionId: string };
+type PendingCard = Pick<CompactCardData, "kind" | "observer" | "provider" | "model" | "durationMs" | "repairAttempts" | "fallbackReason"> & { sessionId: string };
 
 /**
  * Сжатие с целью и без неё: режимы окна, сводки, контрольная точка с продолжением,
@@ -113,22 +95,6 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 	const stage = createRequestStage();
 	const twin = settings.twin && session ? createObserver(pi, session, settings, ctx => window.capability(ctx), ctx => window.policy(ctx).threshold, () => policyRecovery.current()?.goalId) : undefined;
 	if (twin) session?.bindBriefReset(twin.reset);
-	// Принятая попытка: по ней видно попадание в кэш, потому что префикс у неё уже совпал с прежним запросом.
-	let appendUsage: Usage | undefined;
-	// Все попытки вместе: столько на самом деле стоил append, включая отвергнутые ответы.
-	let appendSpent: Usage | undefined;
-	let appendAttempts = 0;
-	// Настройка разрешает append, а включает его владелец только на текущее окно: без его слова режим выключен.
-	const appendAllowed = settings.appendCompaction;
-	let appendEnabled = false;
-	const append = new AppendRoute(value => {
-		if (value.phase === "response" && value.usage) {
-			appendUsage = value.usage;
-			appendSpent = combineUsage(appendSpent, value.usage);
-			appendAttempts += 1;
-		}
-		pi.appendEntry(RECORD.appendAttempt, value);
-	});
 	let summarySequence = 0;
 	let policyTimer: ReturnType<typeof setTimeout> | undefined;
 	const cancelPolicyTimer = (): void => { if (policyTimer) { clearTimeout(policyTimer); policyTimer = undefined; } };
@@ -197,40 +163,16 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		if (manualCorrelation) audit(ctx, "manual-tool", manualCorrelation, phase, "manual");
 	};
 
-	const refusalReason = (error: unknown): string => {
-		const message = error instanceof Error ? error.message : String(error);
-		return APPEND_REFUSAL_REASONS[message] ?? "unsupported-route";
-	};
-	/** Кэш append виден только по расходу ответа: без usage состояние неизвестно, а не промах. */
-	const cacheStatus = (usage: Usage | undefined): string | undefined => {
-		if (!usage) return undefined;
-		if (typeof usage.cacheRead !== "number") return "unknown";
-		return usage.cacheRead > 0 ? "hit" : "miss";
-	};
-
 	const summarize = async (event: SessionBeforeCompactEvent, ctx: ExtensionContext) => {
 		const generation = ++summarySequence;
 		lastFailure = undefined;
 		lastFailureAborted = false;
 		const started = Date.now();
-		appendUsage = undefined;
-		appendSpent = undefined;
-		appendAttempts = 0;
-		// Отказ append виден в карточке и в рабочей строке до того, как началась сводка.
-		let fallbackReason: string | undefined;
-		let appendCacheStatus: string | undefined;
-		let transport: import("../compaction/summary.js").SummaryTransport | undefined;
 		pendingCard = undefined;
 		const recoveryAttempt = policyRecovery.current();
 		const configuredModel = configuredSummaryModel(ctx);
 		const summaryModel = configuredModel ?? (recoveryAttempt ? undefined : ctx.model);
 		const capability = summaryModel ? window.capabilityFor(ctx, summaryModel) : window.capability(ctx);
-		// Append продолжает кэш последнего рабочего запроса активной модели. Сводка другой
-		// моделью не может продолжить этот префикс, поэтому сразу идём обычной сводкой.
-		const sameRoute = !!configuredModel && !!ctx.model && configuredModel.provider === ctx.model.provider &&
-			configuredModel.id === ctx.model.id && configuredModel.api === ctx.model.api &&
-			(configuredModel.baseUrl ?? "") === (ctx.model.baseUrl ?? "");
-		const appendAllowed = !configuredModel || sameRoute;
 		const prepared = window.mode() !== "off" ? twin?.compact(ctx, event) : undefined;
 		if (prepared && "compaction" in prepared) {
 			const sessionId = ctx.sessionManager.getSessionId();
@@ -244,23 +186,13 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		}
 		if (prepared) {
 			const sessionId = ctx.sessionManager.getSessionId();
-			fallbackReason = prepared.reason;
-			pendingCard = { kind: "standard", observer: prepared.observer, sessionId, fallbackReason };
-		} else if (appendEnabled && !recoveryAttempt && appendAllowed) {
-			try { transport = append.prepare(ctx, event, language, capability.window); }
-			catch (error) {
-				fallbackReason = refusalReason(error);
-				appendCacheStatus = "not-attempted";
-				pi.appendEntry(RECORD.appendAttempt, { phase: "preflight-refusal", reason: fallbackReason });
-				notice(ctx, `Compact: ${say("append не применился", "append was not applied")} (${fallbackReason}); ${say("идёт обычная сводка", "standard summary runs")}`, "warning");
-			}
+			pendingCard = { kind: "standard", observer: prepared.observer, sessionId, fallbackReason: prepared.reason };
 		}
-		stage.beginCompaction(ctx, transport ? workingAppend() : workingStandard());
+		stage.beginCompaction(ctx, workingStandard());
 		try {
 			const model = summaryModel ? { ...summaryModel, contextWindow: capability.window } : undefined;
-			const run = (useAppend: boolean) => summarizeCompaction(event, ctx, {
+			const compact = await summarizeCompaction(event, ctx, {
 				...(model ? { model } : {}),
-				...(useAppend && transport ? { transport } : {}),
 				capability,
 				isCurrent: () => generation === summarySequence,
 				retryDelaysMs: SUMMARY_RETRY_DELAYS_MS,
@@ -275,31 +207,11 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 					if (reason !== "aborted" && !transfer.queued()) notice(ctx, `Compact: ${lastFailure}`, "warning");
 				},
 			});
-			let usedAppend = Boolean(transport);
-			let compact = await run(usedAppend);
-			const appendDurationMs = transport ? Date.now() - started : undefined;
-			let standardStarted = started;
-			if (transport && "cancel" in compact && !event.signal.aborted && !lastFailureAborted && lastFailure !== "context-changed") {
-				fallbackReason = lastFailure ?? "summary-failed";
-				appendCacheStatus = cacheStatus(appendUsage) ?? "unknown";
-				pi.appendEntry(RECORD.appendAttempt, { phase: "fallback", reason: fallbackReason });
-				usedAppend = false;
-				standardStarted = Date.now();
-				compact = await run(false);
-			}
 			if ("compaction" in compact) {
-				// В сводке учитываются и отвергнутые ответы: они тоже расходуют модельный бюджет.
-				const usage = usedAppend ? appendSpent : combineUsage(compact.compaction.usage, appendSpent);
-				if (usage) compact.compaction.usage = usage;
 				pendingCard = {
-					...(prepared ? { observer: prepared.observer } : {}),
-					kind: usedAppend ? "append" : "standard", sessionId: ctx.sessionManager.getSessionId(),
-					...(fallbackReason ? { fallbackReason } : {}),
-					...(usedAppend ? { ...(cacheStatus(appendUsage) ? { appendCacheStatus: cacheStatus(appendUsage)! } : {}) } : appendCacheStatus ? { appendCacheStatus } : {}),
-					...(!usedAppend ? { durationMs: Date.now() - standardStarted } : {}),
-					...(appendDurationMs !== undefined ? { appendDurationMs } : {}),
-					...(appendAttempts ? { appendAttempts } : {}),
-					...cardUsage({ usedAppend, ...(appendUsage ? { accepted: appendUsage } : {}), ...(appendSpent ? { spent: appendSpent } : {}) }),
+					kind: "standard", sessionId: ctx.sessionManager.getSessionId(),
+					...(prepared ? { observer: prepared.observer, fallbackReason: prepared.reason } : {}),
+					durationMs: Date.now() - started,
 					...(summaryModel ? { provider: summaryModel.provider, model: summaryModel.id } : {}),
 				};
 			}
@@ -402,20 +314,8 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 				notice(ctx, [`twin=${choice.enabled ? "on" : "off"} (${reason})`, ctx.model && `${ctx.model.provider}/${ctx.model.id}`, status].filter(Boolean).join(" · "));
 				return;
 			}
-			const appendCommand = /^append(?: (on|off))?$/.exec(command);
-			if (appendCommand) {
-				const next = appendCommand[1];
-				if (next === "on" && !appendAllowed) {
-					notice(ctx, say("Append выключен настройкой contextCompaction.appendCompaction.", "Append is disabled by contextCompaction.appendCompaction."), "error");
-					return;
-				}
-				if (next) {
-					appendEnabled = next === "on";
-					recordAppendSwitch(pi, appendEnabled);
-					if (appendEnabled) append.install(ctx); else append.dispose();
-				}
-			} else if (command !== "status" && !MODES.includes(command as ContextMode)) {
-				notice(ctx, say("Использование: /context [status|twin on|twin off|twin status|twin show|append on|append off|economy|long-once|long-chat|off]", "Usage: /context [status|twin on|twin off|twin status|twin show|append on|append off|economy|long-once|long-chat|off]"), "error");
+			if (command !== "status" && !MODES.includes(command as ContextMode)) {
+				notice(ctx, say("Использование: /context [status|twin on|twin off|twin status|twin show|economy|long-once|long-chat|off]", "Usage: /context [status|twin on|twin off|twin status|twin show|economy|long-once|long-chat|off]"), "error");
 				return;
 			} else if (command !== "status") {
 				if (command === "off") twin?.reset();
@@ -424,19 +324,17 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 			const policy = window.policy(ctx);
 			const twinState = !twin?.mode(ctx).enabled ? "off" : window.mode() === "off"
 				? say("on (приостановлен)", "on (suspended)") : "on";
-			const appendState = appendAllowed ? (appendEnabled ? "on" : "off") : "forbidden";
-			notice(ctx, `${say("context", "context")}: ${window.mode()}; append=${appendState}; ${twin ? `twin=${twinState}; ` : ""}model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}${window.explanation(ctx)}`);
-			if (appendAllowed && appendEnabled) notice(ctx, say("Append включён на это окно до /new; при отказе будет обычная сводка с причиной.", "Append is on for this window until /new; on refusal a standard summary runs and names the reason."));
+			notice(ctx, `${say("context", "context")}: ${window.mode()}; ${twin ? `twin=${twinState}; ` : ""}model=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : say("модель не выбрана", "no model selected")}; ${say("окно", "window")}=${policy.window}; compact@${policy.threshold ?? "native"}; source=${policy.source}; ${say("окно сводки", "summary window")}=${window.capability(ctx).window}${window.explanation(ctx)}`);
 			window.updateFooter(ctx);
 		},
 	});
 
-	const renderCard = (entry: { data?: CompactCardData }, options: { expanded: boolean }, theme: Parameters<typeof renderCompactCard>[2]) =>
+	const renderCard = (entry: { data?: SavedCompactCardData }, options: { expanded: boolean }, theme: Parameters<typeof renderCompactCard>[2]) =>
 		entry.data ? renderCompactCard(entry.data, options.expanded, theme, language) : undefined;
-	pi.registerEntryRenderer<CompactCardData>(COMPACT_CARD_TYPE, renderCard);
+	pi.registerEntryRenderer<SavedCompactCardData>(COMPACT_CARD_TYPE, renderCard);
 	// Pi рисует запись по имени, сохранённому в файле сессии, поэтому прежнему имени нужен свой рисовальщик.
 	for (const [legacy, current] of Object.entries(LEGACY_RECORD_NAMES)) {
-		if (current === COMPACT_CARD_TYPE) pi.registerEntryRenderer<CompactCardData>(legacy, renderCard);
+		if (current === COMPACT_CARD_TYPE) pi.registerEntryRenderer<SavedCompactCardData>(legacy, renderCard);
 	}
 
 	const shared = new Set<RequestStageEvent>(["session_start", "model_select", "turn_end", "agent_settled", "agent_start", "before_agent_start", "session_before_compact", "session_compact", "session_compact_failed", "session_shutdown"]);
@@ -487,17 +385,13 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		driver.dispatch({ type: "context_switched" }, ctx);
 		await window.restore(ctx);
 		transfer.restore(ctx);
-		appendEnabled = appendAllowed && restoreAppendSwitch(ctx.sessionManager.getBranch());
-		append.reset();
-		if (appendEnabled) append.install(ctx); else append.dispose();
 	});
 	const switched = (ctx: ExtensionContext): void => {
 		clearPolicyRecovery();
 		twin?.reset();
 		pendingCard = undefined;
-		// Смена контекста отменяет отложенные пробуждения и начинает append заново.
+		// Отложенные пробуждения относятся к прежнему контексту.
 		cancelDeferredWakes();
-		append.reset();
 		++summarySequence;
 		transfer.cancel(ctx);
 		driver.dispatch({ type: "context_switched" }, ctx);
@@ -512,9 +406,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		const next = routeOf(ctx);
 		if (next !== route) {
 			twin?.reset();
-			append.reset();
 			route = next;
-			if (appendEnabled) append.install(ctx);
 			if (!transfer.ownsModelChange(ctx)) { transfer.cancel(ctx); driver.dispatch({ type: "context_switched" }, ctx); }
 		}
 		if (window.isInternalTransition()) { window.updateFooter(ctx); return; }
@@ -538,7 +430,6 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		return summarize(event, ctx);
 	});
 	pi.on("context", (event, ctx) => {
-		if (appendEnabled) append.install(ctx);
 		const messages = withoutLegacyServiceTurns(event.messages, ctx.sessionManager.getBranch());
 		if (cancelWaitingRun) { cancelWaitingRun = false; ctx.abort(); }
 		transfer.blocked(ctx);
@@ -549,7 +440,6 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		return summarizeTree(event, ctx);
 	});
 	pi.on("session_compact", async (event, ctx) => {
-		append.reset();
 		stage.observe("session_compact", event, ctx);
 		const pending = pendingCard?.sessionId === ctx.sessionManager.getSessionId() ? pendingCard : undefined;
 		pendingCard = undefined;
@@ -604,7 +494,6 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 		clearPolicyRecovery();
 		twin?.reset();
 		++summarySequence;
-		append.dispose();
 		finishManualCompaction(false);
 	});
 

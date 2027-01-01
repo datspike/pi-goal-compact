@@ -315,19 +315,10 @@ type SummaryResponse = {
 // length сам по себе не различает предел генерации и нехватку места в окне.
 export type CompactionFailureReason = "aborted" | "context-changed" | "invalid-response" | "truncated" | "request-failed" | "insufficient-window" | "unsupported" | "request-too-large";
 
-/** Отдельный способ отправки сводки; проверки ответа и принадлежности операции остаются общими. */
-export type SummaryTransport = {
-    prompt: (messages: AgentMessage[], instructions: string, previousSummary: string | undefined, sources: readonly unknown[]) => string;
-    inputTokens: (prompt: string) => number;
-    outputTokens?: (prompt: string, requested: number) => number;
-    request: (model: Model<Api>, prompt: string, options: ModelsApiStreamOptions<Api>) => Promise<AssistantMessage>;
-};
-
 export type CompactionSummaryOptions = {
     capability?: CompactCapability;
     model?: Model<Api>;
     isCurrent?: () => boolean;
-    transport?: SummaryTransport;
     /** Паузы перед повторами запроса сводки после сбоя запроса; без них повторов нет. */
     retryDelaysMs?: readonly number[];
     onRetry?: (attempt: number, attempts: number, detail?: string) => void;
@@ -385,7 +376,6 @@ type CompactionRequestGuard = {
     observer?: { sessionId: string; sending(): void; received(usage?: Usage): void;
         history: { tools: Tool[]; accept(calls: ToolCall[]): string } };
     validate: () => void;
-    transport?: SummaryTransport;
     retryDelaysMs?: readonly number[];
     onRetry?: (attempt: number, attempts: number, detail?: string) => void;
 };
@@ -512,7 +502,6 @@ function guardFor(ctx: ExtensionContext, snapshot: OperationSnapshot, options?: 
         ...(options?.capability ? { capability: options.capability } : {}),
         ...(options?.retryDelaysMs ? { retryDelaysMs: options.retryDelaysMs } : {}),
         ...(options?.onRetry ? { onRetry: options.onRetry } : {}),
-        ...(options?.transport ? { transport: options.transport } : {}),
         model: snapshot.serviceModelRef, signal: snapshot.signal, validate: () => assertCurrent(ctx, snapshot, options?.isCurrent),
     };
 }
@@ -626,9 +615,8 @@ export async function requestSummary(ctx: ExtensionContext, prompt: string, maxT
         guard.validate();
     const content = guard?.observer ? prompt : summaryRequest(prompt);
     let inputTokens = 0;
-    maxTokens = Math.min(maxTokens, guard?.transport?.outputTokens?.(prompt, maxTokens) ?? maxTokens);
     if (guard?.capability) {
-        inputTokens = guard.transport ? guard.transport.inputTokens(prompt) : estimateTokens({ role: "user", content, timestamp: 0 });
+        inputTokens = estimateTokens({ role: "user", content, timestamp: 0 });
         if (rewritten && guard.capability.outputLimitEnforced) {
             const available = guard.capability.window - inputTokens - COMPACT_WINDOW_MARGIN;
             if (available > 0) maxTokens = Math.min(maxTokens, available);
@@ -667,7 +655,7 @@ export async function requestSummary(ctx: ExtensionContext, prompt: string, maxT
     let response: AssistantMessage | undefined;
     try {
         guard?.observer?.sending();
-        response = guard?.transport ? await guard.transport.request(model, prompt, options) : await ctx.modelRegistry.complete(model, {
+        response = await ctx.modelRegistry.complete(model, {
             ...(guard?.observer?.history ? { tools: guard.observer.history.tools } : {}),
             messages: [{
                     role: "user",
@@ -741,9 +729,9 @@ function conversationPrompt(messages: AgentMessage[], instructions: string, prev
 }
 
 async function summarizeMessages(ctx: ExtensionContext, messages: AgentMessage[], instructions: string, previousSummary: string | undefined, maxTokens: number, signal: AbortSignal, sources: readonly unknown[], guard?: CompactionRequestGuard): Promise<SummaryResponse> {
-    let prompt = guard?.transport ? guard.transport.prompt(messages, instructions, previousSummary, sources) : conversationPrompt(messages, instructions, previousSummary, sources, true);
+    let prompt = conversationPrompt(messages, instructions, previousSummary, sources, true);
     // Дополнительные строки не должны отнимать резерв у самой сводки.
-    if (!guard?.transport && guard?.capability) {
+    if (guard?.capability) {
         const inputTokens = estimateTokens({ role: "user", content: summaryRequest(prompt), timestamp: 0 });
         if (!calculateCompactBudget({ capability: guard.capability, inputTokens, taskTokens: 0, requestedOutputTokens: maxTokens, modelMaxTokens: guard.model.maxTokens }).allowed) {
             prompt = conversationPrompt(messages, instructions, previousSummary, sources);

@@ -85,10 +85,7 @@ export function fakePi(options: FakeOptions = {}) {
       getAvailable: () => options.models ?? [],
       hasConfiguredAuth: () => options.hasAuth !== false,
       find: (p: string, m: string) => options.models?.find(model => model.provider === p && model.id === m) ?? (p === provider && m === id ? registryEntry : undefined),
-      // Захват запроса append в подделке недоступен: маршрута нет, и сжатие честно отказывается.
       getProvider: () => undefined,
-      getRegisteredNativeProvider: () => undefined,
-      getRegisteredProviderConfig: () => undefined,
       registerProvider: () => {},
       unregisterProvider: () => {},
       // Сводку в подделке пишет тот же ответ, что и в настоящем Pi: расширение берёт его через complete.

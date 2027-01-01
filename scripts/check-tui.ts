@@ -22,7 +22,7 @@ const log = join(dir, "requests.jsonl");
 const snapshots = join(dir, "snapshots");
 mkdirSync(snapshots);
 writeFileSync(probe, fixtureSource(script, undefined, 2800));
-writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [], extensions: [], compaction: { keepRecentTokens: 100 } }));
+writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [], extensions: [], contextCompaction: { twin: true }, compaction: { keepRecentTokens: 100 } }));
 const env = { HOME: dir, PATH: process.env.PATH, LANG: "C.UTF-8", PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PROBE_LOG: log };
 const tm = (...args: string[]) => execFileSync("tmux", ["-L", basename(dir), ...args], { cwd: dir, env, encoding: "utf8" });
 
@@ -70,9 +70,13 @@ async function check(seed: Row[], held: boolean) {
     await snapshot("empty", /Цель: нет активной цели/);
     assert.doesNotMatch(readFileSync(join(dir, `${name}-empty.txt`), "utf8"), /(?:Жду ответа|На паузе|Работаю) .*ctx /);
     if (held) {
+      await command("context twin on", /twin=on/);
       await command("compact", /Сжатие контекста · причина: вручную/);
-      const result = await snapshot("done", /standard compact .*summary/);
+      const result = await snapshot("done", /Запасная сводка: .*Суммаризатор · запросов: 0/);
       assert.equal(result.filter(e => e.type === "compaction").length, 1);
+      const card = result.findLast(e => e.customType === "goal-compact-card")?.data;
+      assert.equal(card?.kind, "standard");
+      assert.ok(card && "fallbackReason" in card && card.fallbackReason === "not-started");
       assert.doesNotMatch(readFileSync(join(dir, "waiting-done.txt"), "utf8"), /Сжатие контекста · причина/);
     }
   } finally { tm("kill-session", "-t", name); }
