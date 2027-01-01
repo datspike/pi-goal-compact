@@ -63,9 +63,9 @@ const CONTEXT_COMPLETIONS: readonly ContextCompletion[] = [
 	{ value: "long-once", label: "long-once", description: "Увеличенное окно по declared capability до следующего compact" },
 	{ value: "long-chat", label: "long-chat", description: "Постоянное увеличенное окно по declared capability" },
 	{ value: "off", label: "off", description: "Вернуть declared registry-окно без extension soft cap" },
-	{ value: "twin on", label: "twin on", description: "Включить двойника в этой сессии" },
-	{ value: "twin off", label: "twin off", description: "Выключить двойника до следующей цели" },
-	{ value: "twin status", label: "twin status", description: "Показать режим двойника" },
+	{ value: "twin on", label: "twin on", description: "Включить суммаризатор в этой сессии" },
+	{ value: "twin off", label: "twin off", description: "Выключить суммаризатор до следующей цели" },
+	{ value: "twin status", label: "twin status", description: "Показать режим суммаризатора" },
 	{ value: "twin show", label: "twin show", description: "Показать последнюю сводку" },
 	{ value: "append on", label: "append on", description: "Включить append-сводку на это окно до /new" },
 	{ value: "append off", label: "append off", description: "Выключить append-сводку в этом окне" },
@@ -76,9 +76,9 @@ const ENGLISH_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	"long-once": "Extended window until the next compaction",
 	"long-chat": "Persistent extended window within model capability",
 	off: "Restore the declared registry window without the extension soft cap",
-	"twin on": "Enable twin for this session",
-	"twin off": "Disable twin until the next goal",
-	"twin status": "Show twin status",
+	"twin on": "Enable the summarizer for this session",
+	"twin off": "Disable the summarizer until the next goal",
+	"twin status": "Show summarizer status",
 	"twin show": "Show the latest summary",
 	"append on": "Enable append summaries for this window until /new",
 	"append off": "Disable append summaries in this window",
@@ -391,7 +391,7 @@ export function registerCompaction(pi: ExtensionAPI, settings: SummarySettings, 
 			}
 			if (/^twin(?: (on|off|status))?$/.test(command)) {
 				if (!twin) {
-					notice(ctx, say("Двойник выключен в настройках: contextCompaction.twin.", "Twin disabled in settings: contextCompaction.twin."));
+					notice(ctx, say("Суммаризатор выключен в настройках: contextCompaction.twin.", "Summarizer disabled in settings: contextCompaction.twin."));
 					return;
 				}
 				if (command === "twin on" || command === "twin off") twin.select(ctx, command === "twin on");

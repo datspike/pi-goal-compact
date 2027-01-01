@@ -114,7 +114,7 @@ function observerCard(data: CompactCardData, ru: boolean, context: string, size:
         }
         if (data.provider || data.model) details.push(`${ru ? "модель сводки" : "summary model"}: ${[data.provider, data.model].filter(Boolean).join("/")}`);
     }
-    line.push(ru ? "Двойник" : "Summarizer this window", `${ru ? "запросов" : "requests"}: ${observer?.calls ?? "?"}`);
+    line.push(ru ? "Суммаризатор" : "Summarizer this window", `${ru ? "запросов" : "requests"}: ${observer?.calls ?? "?"}`);
     if (!observer || (observer.unknown > 0 && observer.cost === 0)) {
         line.push(unknown);
     } else {
@@ -132,7 +132,7 @@ function observerCard(data: CompactCardData, ru: boolean, context: string, size:
             .map((count, i) => `${labels[i]}: ${tokens(count, true)}`).join(" · "));
     }
     if (observer?.preparationMs !== undefined) details.push(`${ru ? "подготовка в фоне" : "background"}: ${observer.preparationMs} ms`);
-    if (observer?.model) details.push(`${ru ? "модель двойника" : "observer model"}: ${observer.model}`);
+    if (observer?.model) details.push(`${ru ? "модель суммаризатора" : "summarizer model"}: ${observer.model}`);
     details.push(context, ru ? "последняя сводка: /context twin show" : "latest summary: /context twin show");
     return { line: `◆ ${line.join(" · ")}`, details, tone: fallback ? "warning" : "normal" };
 }

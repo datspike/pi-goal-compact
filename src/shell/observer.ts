@@ -327,7 +327,7 @@ export function createObserver(pi: ExtensionAPI, session: GoalSession, settings:
 		const job = { cancel: () => { controller.abort(); finish(); } };
 		const validate = summaryGuard(ctx, model, signal, current);
 		pending = job;
-		ctx.ui.setStatus(STATUS_KEY.twin, say("Двойник: готовлю сводку", "Twin: preparing summary"));
+		ctx.ui.setStatus(STATUS_KEY.twin, say("Суммаризатор: готовлю сводку", "Summarizer: preparing summary"));
 		void requestSummary(ctx, history.prompt, Math.min(6144, model.maxTokens), signal, {
 			model, signal, validate, capability: capability(ctx),
 			observer: { sessionId: id + ":observer:" + scope.goalId, sending: () => { record.called = true; },

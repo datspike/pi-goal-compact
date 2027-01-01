@@ -513,5 +513,7 @@ test("схема точки принимает необязательные ре
 test("подсказки /context на обоих языках", () => {
   expect(getContextArgumentCompletions("lo")?.map((item) => item.value)).toEqual(["long-once", "long-chat"]);
   expect(getContextArgumentCompletions("off", "en")?.[0]?.description).toContain("Restore");
+  expect(getContextArgumentCompletions("twin st", "ru")?.[0]?.description).toBe("Показать режим суммаризатора");
+  expect(getContextArgumentCompletions("twin st", "en")?.[0]?.description).toBe("Show summarizer status");
   expect(getContextArgumentCompletions("xyz")).toBeNull();
 });

@@ -6,7 +6,8 @@ test("размер сводки виден сразу, в раскрытии —
 	const data = { version: 2 as const, tokensBefore: 240_000, summaryTokens: 1700, durationMs: 7 };
 	const result = formatCompactCard({ ...data, kind: "observer",
 		observer: { ...observer, parts: { memory: 700, plan: 200, sources: 500, files: 300 } } }, "ru");
-	expect(result.line).toContain("240.0k → сводка ~1.7k");
+	expect(result.line).toBe("◆ Суммаризатор · запросов: 2 · известно $0.1000 · без цены: 1 · 240.0k → сводка ~1.7k · передача: 7 ms");
+	expect(result.details).toContain("модель суммаризатора: fixture/lead");
 	expect(result.line).toContain("без цены: 1");
 	expect(result.details.join(" ")).toContain("память: ~700 · план: ~200 · первоисточники: ~500 · файлы: ~300");
 	const old = formatCompactCard({ ...data, kind: "standard", observer, fallbackReason: "not-ready" }, "en");
