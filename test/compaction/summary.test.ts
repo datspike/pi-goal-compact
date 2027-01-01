@@ -1,3 +1,4 @@
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { setLanguage } from "../../src/language.js";
 import { MAX_COMPACT_PAYLOAD_CHARS } from "../../src/compaction/compact-budget.js";
 import { describe, expect, test } from "../support/expect.js";
@@ -486,6 +487,23 @@ for (const kind of ["small", "oversized", "swallowed-error", "late-route"] as co
 	const result = await compactWith(fixture.event, fixture.ctx, { model: { ...fixture.activeModel, contextWindow: 1048576 }, capability: { window: 1048576, source: "offline exact-route declaration", outputLimitEnforced: false }, onFailure: (reason) => reasons.push(reason) });
 	if (kind === "small") { expect(result).toHaveProperty("compaction"); expect(sent).toBe(1); }
 	else { expect(result).toEqual({ cancel: true }); expect(sent).toBe(0); expect(reasons).toEqual([kind === "late-route" ? "context-changed" : "request-too-large"]); }
+});
+
+test("когда хватает места только на штатную сводку, отправляем её один раз без дополнения", async () => {
+	const run = async (window: number, toolName: string) => {
+		const f = guardedFixture();
+		f.event.preparation.messagesToSummarize = [{
+			role: "toolResult", toolCallId: "ci", toolName, isError: false, timestamp: 0,
+			content: [{ type: "text", text: "x".repeat(2200) + "\n# pass 10\n# fail 3" }],
+		}];
+		await compactedWith(f.event, f.ctx, { capability: { window, source: "fixture", outputLimitEnforced: false } });
+		expect(f.calls).toHaveLength(1);
+		return f.calls[0]![1].messages[0]!;
+	};
+	const plain = await run(128000, "read");
+	const limit = estimateTokens(plain) + 8192 + 4096;
+	expect((await run(limit, "bash")).content).toEqual(plain.content);
+	expect(JSON.stringify(await run(limit + 512, "bash"))).toContain("# fail 3");
 });
 
 test("история и начало хода делят один ориентир длины; без разделения он целиком у истории", async () => {

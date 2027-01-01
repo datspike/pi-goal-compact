@@ -1,3 +1,4 @@
+import { serializeWithTestOutput } from "./test-output.js";
 import { COMPACTION_RESERVE } from "./policy.js";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { COMPACT_WINDOW_MARGIN, MAX_COMPACT_PAYLOAD_CHARS, calculateCompactBudget, type CompactCapability } from "./compact-budget.js";
@@ -623,7 +624,7 @@ export async function requestSummary(ctx: ExtensionContext, prompt: string, maxT
         throw new Error("No model selected");
     if (guard)
         guard.validate();
-    const content = guard?.observer ? prompt : `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`;
+    const content = guard?.observer ? prompt : summaryRequest(prompt);
     let inputTokens = 0;
     maxTokens = Math.min(maxTokens, guard?.transport?.outputTokens?.(prompt, maxTokens) ?? maxTokens);
     if (guard?.capability) {
@@ -728,14 +729,26 @@ export async function requestSummary(ctx: ExtensionContext, prompt: string, maxT
     return { text, usage: response.usage };
 }
 
-function conversationPrompt(messages: AgentMessage[], instructions: string, previousSummary?: string, sources: readonly unknown[] = []): string {
-    const conversationText = serializeConversation(convertToLlm(withoutMessageFileTracking(messages, sources)));
+function summaryRequest(prompt: string): string {
+    return `<instructions>\n${SUMMARIZATION_SYSTEM_PROMPT}\n</instructions>\n\n${prompt}`;
+}
+
+function conversationPrompt(messages: AgentMessage[], instructions: string, previousSummary?: string, sources: readonly unknown[] = [], includeTestOutput = false): string {
+    const serialize = includeTestOutput ? serializeWithTestOutput : serializeConversation;
+    const conversationText = serialize(convertToLlm(withoutMessageFileTracking(messages, sources)));
     const previous = previousSummary ? withoutFileTracking(previousSummary, sources) : undefined;
     return `<conversation>\n${conversationText}\n</conversation>\n\n${previous ? `<previous-summary>\n${previous}\n</previous-summary>\n\n` : ""}${instructions}`;
 }
 
 async function summarizeMessages(ctx: ExtensionContext, messages: AgentMessage[], instructions: string, previousSummary: string | undefined, maxTokens: number, signal: AbortSignal, sources: readonly unknown[], guard?: CompactionRequestGuard): Promise<SummaryResponse> {
-    const prompt = guard?.transport ? guard.transport.prompt(messages, instructions, previousSummary, sources) : conversationPrompt(messages, instructions, previousSummary, sources);
+    let prompt = guard?.transport ? guard.transport.prompt(messages, instructions, previousSummary, sources) : conversationPrompt(messages, instructions, previousSummary, sources, true);
+    // Дополнительные строки не должны отнимать резерв у самой сводки.
+    if (!guard?.transport && guard?.capability) {
+        const inputTokens = estimateTokens({ role: "user", content: summaryRequest(prompt), timestamp: 0 });
+        if (!calculateCompactBudget({ capability: guard.capability, inputTokens, taskTokens: 0, requestedOutputTokens: maxTokens, modelMaxTokens: guard.model.maxTokens }).allowed) {
+            prompt = conversationPrompt(messages, instructions, previousSummary, sources);
+        }
+    }
     return completeSummary(ctx, prompt, maxTokens, signal, guard);
 }
 

@@ -111,6 +111,10 @@ If threshold compaction fails twice in a row during an active goal, the extensio
 
 If the provider rejects an active goal request with a policy check (for example `cyber_policy` or a suspected cybersecurity risk), the goal pauses with the refusal reason. The extension makes one attempt to replace the window through regular compaction: first it uses a ready twin summary for the same goal, and otherwise produces a summary with `contextCompaction.backupSummaryModel`. The model that refused does not make the summary, and the active model stays unchanged. After the summary is saved and the goal document is synchronized, the pause is lifted and the same goal takes its next work step by itself. If the summary fails, the summary model is unavailable or the ready memory does not fit, the goal stays paused without an automatic retry; a repeated refusal on the summary model also leaves the pause.
 
+When Pi truncates long `bash` output, the standard summary can still include result lines from Node.js, pytest or unittest. The summarizer sees them just after the start of the same log. A `codemode` response can combine several commands, so the extension only completes a cut at the boundary without skipping text before the figures. One test run does not establish that the whole command succeeded.
+
+These excerpts share a limit of 2048 characters per request, starting with the latest checks. If the estimated request would not fit, Pi sends the standard request without excerpts. No extra model call is made. Append mode and background summaries are unchanged.
+
 ### Window modes
 
 - `economy` — the default: a window of at most 272 thousand tokens; Pi starts compacting at about 256 thousand.
